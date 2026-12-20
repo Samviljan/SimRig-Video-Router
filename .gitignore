@@ -1,0 +1,9 @@
+/bin/
+/build/
+*.obj
+*.exe
+*.pdb
+
+/dist/
+*.res
+*.ini

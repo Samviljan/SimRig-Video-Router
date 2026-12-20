@@ -1,0 +1,67 @@
+name: Windows build and release
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['v*.*.*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile program and run all tests
+        shell: cmd
+        run: call Build.cmd
+      - name: Package portable EXE and corresponding source
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $expected = ''
+          if ($env:REF_TYPE -eq 'tag') {
+            if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw 'Use an exact vMAJOR.MINOR.PATCH tag.' }
+            $expected = $env:REF_NAME.Substring(1)
+          }
+          ./Package-Release.ps1 -ExpectedVersion $expected
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: SimRigVideoRouter-release-packages
+          path: |
+            dist/SimRigVideoRouter_v*_Win64.zip
+            dist/SimRigVideoRouter_v*_Source.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+  draft_release:
+    needs: windows
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SimRigVideoRouter-release-packages
+          path: dist
+      - name: Create unpublished release with all assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l dist
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" \
+            dist/SimRigVideoRouter_v*_Win64.zip \
+            dist/SimRigVideoRouter_v*_Source.zip \
+            dist/SHA256SUMS.txt \
+            --draft --verify-tag \
+            --title "SimRig Video Router $GITHUB_REF_NAME" \
+            --notes "Portable Windows x64 release. Extract the Win64 ZIP and run SimRigVideoRouter.exe. No Visual Studio installation or compilation is required. Corresponding source and SHA-256 checksums are attached. Licensed under GNU GPL v3 only. Review the changelog and test the compiled executable before publishing."
