@@ -26,6 +26,11 @@
 #include <string>
 #include <vector>
 #include <utility>
+#ifdef SVR_EMBEDDED
+#include <atomic>
+#include <mutex>
+#include <deque>
+#endif
 #include "geometry.h"
 #include "image_settings.h"
 #include "image_shader.h"
@@ -36,10 +41,17 @@
 using Microsoft::WRL::ComPtr;
 using svr::Point; using svr::Quad; using svr::Homography;
 
+#ifdef SVR_EMBEDDED
+static constexpr wchar_t MainClass[]=L"SVR_EmbeddedControl";
+static constexpr wchar_t SelectClass[]=L"SVR_EmbeddedSelect";
+static constexpr wchar_t ViewClass[]=L"SVR_EmbeddedOutput";
+static constexpr wchar_t ImageClass[]=L"SVR_EmbeddedImage";
+#else
 static constexpr wchar_t MainClass[]=L"SVR_Control";
 static constexpr wchar_t SelectClass[]=L"SVR_Select";
 static constexpr wchar_t ViewClass[]=L"SVR_Output";
 static constexpr wchar_t ImageClass[]=L"SVR_ImageSettings";
+#endif
 static HINSTANCE inst;
 static HWND mainWindow=nullptr, selector=nullptr, imageWindow=nullptr;
 static bool redrawRequested=false;
@@ -50,7 +62,15 @@ static std::wstring errorText(const wchar_t* what,HRESULT hr){
 }
 static bool fail(const wchar_t* what,HRESULT hr){lastError=errorText(what,hr);return false;}
 static bool shaderFail(const wchar_t* what,HRESULT hr,ID3DBlob* detail){fail(what,hr);if(detail){const char* p=(const char*)detail->GetBufferPointer();size_t len=detail->GetBufferSize();lastError+=L"\n";for(size_t i=0;i<len&&p[i];++i)lastError+=(wchar_t)(unsigned char)p[i];}return false;}
-static void alert(const std::wstring& e){MessageBoxW(mainWindow,e.c_str(),L"SimRig Video Router",MB_OK|MB_ICONWARNING);}
+static void alert(const std::wstring& e){
+#ifdef SVR_EMBEDDED
+    lastError=e;
+    extern void embeddedAlert(const std::wstring&);
+    embeddedAlert(e);
+#else
+    MessageBoxW(mainWindow,e.c_str(),L"SimRig Video Router",MB_OK|MB_ICONWARNING);
+#endif
+}
 struct Monitor {HMONITOR handle{}; RECT rect{}; std::wstring name;};
 static std::vector<Monitor> monitors;
 static BOOL CALLBACK enumMon(HMONITOR h,HDC,LPRECT,LPARAM){MONITORINFOEXW mi{}; mi.cbSize=sizeof(mi); if(GetMonitorInfoW(h,reinterpret_cast<MONITORINFO*>(&mi)))monitors.push_back({h,mi.rcMonitor,mi.szDevice}); return TRUE;}
@@ -293,7 +313,7 @@ static LRESULT CALLBACK SelectProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     case WM_KEYDOWN:{if(wp==VK_ESCAPE){DestroyWindow(w);return 0;}if(wp==VK_RETURN){doSelectSave();return 0;}if(wp>='1'&&wp<='4'&&(int)(wp-'1')<sel.count){sel.active=(int)(wp-'1');selRefresh();return 0;}if(sel.count>0){auto &q=sel.q[sel.active];double d=GetKeyState(VK_SHIFT)<0?10.:1.;bool changed=true;switch(wp){case VK_LEFT:q.x-=d/sel.img.w;break;case VK_RIGHT:q.x+=d/sel.img.w;break;case VK_UP:q.y-=d/sel.img.h;break;case VK_DOWN:q.y+=d/sel.img.h;break;default:changed=false;}if(changed){q.x=std::clamp(q.x,0.,1.);q.y=std::clamp(q.y,0.,1.);selRefresh();return 0;}}break;}
     case WM_COMMAND:switch(LOWORD(wp)){case 201:sel.count=0;sel.active=0;selRefresh();SetFocus(w);return 0;case 202:sel.zoom=1;sel.panX=sel.panY=0;selRefresh();SetFocus(w);return 0;case 204:DestroyWindow(w);return 0;case 205:doSelectSave();return 0;}break;
     case WM_CLOSE:DestroyWindow(w);return 0;
-    case WM_DESTROY:selector=nullptr;sel=Selection{};EnableWindow(mainWindow,TRUE);SetForegroundWindow(mainWindow);return 0;
+    case WM_DESTROY:selector=nullptr;sel=Selection{};EnableWindow(mainWindow,TRUE);if(IsWindowVisible(mainWindow))SetForegroundWindow(mainWindow);return 0;
     }
     return DefWindowProcW(w,msg,wp,lp);
 }
@@ -301,7 +321,7 @@ static void beginSelect(int i){syncSettings();if(sourceIndex<0||sourceIndex>=(in
     // Capture once with the game visible, before opening the selection editor.
     Capture temp;if(!temp.init(monitors[sourceIndex])){alert(lastError);return;}Snapshot s;if(!temp.snapshot(s)){alert(lastError);return;}
     temp=Capture{};sel=Selection{};sel.img=std::move(s);sel.index=i;sel.q=outputs[i].q;sel.count=4;
-    HMONITOR h=MonitorFromWindow(mainWindow,MONITOR_DEFAULTTONEAREST);MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(h,&mi);int width=std::min<int>(1450,mi.rcWork.right-mi.rcWork.left-30),height=std::min<int>(820,mi.rcWork.bottom-mi.rcWork.top-30);width=std::max(660,width);height=std::max(310,height);
+    HMONITOR h=MonitorFromWindow(IsWindowVisible(mainWindow)?mainWindow:GetForegroundWindow(),MONITOR_DEFAULTTONEAREST);MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(h,&mi);int width=std::min<int>(1450,mi.rcWork.right-mi.rcWork.left-30),height=std::min<int>(820,mi.rcWork.bottom-mi.rcWork.top-30);width=std::max(660,width);height=std::max(310,height);
     selector=CreateWindowExW(WS_EX_DLGMODALFRAME,SelectClass,i==0?L"Mirror – select four corners":L"Rear camera – select four corners",WS_OVERLAPPEDWINDOW|WS_VISIBLE,mi.rcWork.left+15,mi.rcWork.top+15,width,height,mainWindow,nullptr,inst,nullptr);
     if(!selector){sel=Selection{};alert(L"Selection editor could not open.");return;}EnableWindow(mainWindow,FALSE);ShowWindow(selector,SW_SHOW);SetForegroundWindow(selector);SetFocus(selector);selRefresh();
 }
@@ -436,7 +456,7 @@ static void pollCar(){
     applyLook(looks);autoSelection.settle(key);
     carMessage(L"Auto-loaded: "+file.filename().wstring()+L" (routing unchanged).");
 }
-static void saveForCar(bool linkManual=false){
+static void saveForCar(bool linkManual=false,bool confirmed=false){
     if(!currentCar){alert(L"No player car detected. Join a session first.");return;}
     const auto car=*currentCar;const auto path=carProfile(car);
     if(path.empty()||!svr::profiles::isDirectory(profileRoot)){alert(L"Profile folder unavailable. Choose or reconnect the folder first.");return;}
@@ -449,7 +469,7 @@ static void saveForCar(bool linkManual=false){
     const bool wasBusy=autoBusy;autoBusy=true;
     std::wstring question=(linkManual?L"Use the profile you just opened or saved automatically for ":L"Save both current crop and image settings for ")+contextName(car)+
         L"?\n\n"+path.wstring()+L"\n\nThis saves a game/car-specific copy of current image settings. Display routing and FPS remain global. Existing car settings will be replaced; the original manual file is kept.";
-    const int confirm=MessageBoxW(mainWindow,question.c_str(),linkManual?L"Link profile to detected car":L"Save for detected car",MB_YESNO|MB_ICONQUESTION);
+    const int confirm=confirmed?IDYES:MessageBoxW(mainWindow,question.c_str(),linkManual?L"Link profile to detected car":L"Save for detected car",MB_YESNO|MB_ICONQUESTION);
     if(confirm!=IDYES){autoBusy=wasBusy;return;}
     auto check=readContext();
     if(check.retry||!check.car||check.car->key()!=car.key()){
@@ -541,16 +561,16 @@ static bool writableFolder(const std::filesystem::path& folder){
     if(!GetTempFileNameW(folder.c_str(),L"svr",0,probe))return false;
     return DeleteFileW(probe)!=FALSE;
 }
-static void chooseProfileFolder(){
+static void chooseProfileFolder(const std::wstring& chosen=L"",int copyChoice=-1){
     autoBusy=true;
-    const auto selected=profileDialog(false,true);
+    const auto selected=chosen.empty()?profileDialog(false,true):chosen;
     if(selected.empty()){autoBusy=false;return;}
     std::filesystem::path next=selected;
     const bool same=svr::profiles::sameDirectory(profileRoot,next);
     if(same&&!defaultWriteBlocked){autoBusy=false;return;}
     if(!writableFolder(next)){alert(L"Choose a writable profile folder with a shorter local path. No location was changed.");autoBusy=false;return;}
     if(!same&&svr::profiles::isDirectory(profileRoot)){
-        const auto answer=MessageBoxW(mainWindow,
+        const auto answer=copyChoice>=0?(copyChoice?IDYES:IDNO):MessageBoxW(mainWindow,
             L"Copy saved INI profiles from the current folder to the selected folder?\n\n"
             L"Yes: copy manual profiles, default.ini and car profiles without overwriting existing files. Originals are kept.\n"
             L"No: use the selected folder as it is.\n\n"
@@ -606,7 +626,7 @@ static LRESULT CALLBACK ImageProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){switch(ms
     case WM_HSCROLL:readImage();return 0;
     case WM_COMMAND:if((LOWORD(wp)==301||LOWORD(wp)==302)&&HIWORD(wp)==CBN_SELCHANGE){readImage();return 0;}switch(LOWORD(wp)){case 303:outputs[imageIndex].image=svr::ImageSettings{};populateImage();return 0;case 304:closeImage(w,false);return 0;case 305:readImage();closeImage(w,true);return 0;}break;
     case WM_CLOSE:closeImage(w,false);return 0;
-    case WM_DESTROY:imageWindow=nullptr;EnableWindow(mainWindow,TRUE);SetForegroundWindow(mainWindow);return 0;
+    case WM_DESTROY:imageWindow=nullptr;EnableWindow(mainWindow,TRUE);if(IsWindowVisible(mainWindow))SetForegroundWindow(mainWindow);return 0;
     }return DefWindowProcW(w,msg,wp,lp);}
 static void openImage(int index){if(imageWindow||selector)return;imageIndex=index;previousImage=outputs[index].image;RECT plan{0,0,615,450};AdjustWindowRectEx(&plan,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,0,WS_EX_DLGMODALFRAME);RECT parent{};GetWindowRect(mainWindow,&parent);imageWindow=CreateWindowExW(WS_EX_DLGMODALFRAME,ImageClass,index==0?L"Image settings — Virtual mirror":L"Image settings — Rear camera",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,parent.left+26,parent.top+35,plan.right-plan.left,plan.bottom-plan.top,mainWindow,nullptr,inst,nullptr);if(!imageWindow){alert(L"Image settings could not be opened.");return;}EnableWindow(mainWindow,FALSE);ShowWindow(imageWindow,SW_SHOW);SetForegroundWindow(imageWindow);}
 static constexpr int ID_START=100,ID_REFRESH=101,ID_SAVE=102,ID_OPEN=103,ID_SOURCE=104,ID_FPS=105,ID_DELAY=106,ID_FOLDER=107,ID_SELECT1=111,ID_SELECT2=112,ID_TARGET1=121,ID_TARGET2=122,ID_FLIP1=131,ID_FLIP2=132,ID_IMAGE1=141,ID_IMAGE2=142,ID_AUTO=151,ID_BIND=152,ID_BRIDGE=153;
@@ -652,7 +672,11 @@ static LRESULT handleBridge(const COPYDATASTRUCT* data){
 static void initializeBridge(){
     DWORD value=0,bytes=sizeof(value);
     RegGetValueW(HKEY_CURRENT_USER,profileKey,L"SimHubLink",RRF_RT_REG_DWORD,nullptr,&value,&bytes);
+    #ifdef SVR_EMBEDDED
+    bridgeEnabled=true;
+#else
     bridgeEnabled=bridgeLaunch||value!=0;
+#endif
 }
 static void toggleBridge(){
     bridgeEnabled=SendMessageW(bridgeCheck,BM_GETCHECK,0,0)==BST_CHECKED;
@@ -664,7 +688,7 @@ static void toggleBridge(){
 static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{mainWindow=w;
-        ctl(L"STATIC",L"SimRig Video Router  |  v1.1.0 preview",SS_LEFT,20,16,650,26);
+        ctl(L"STATIC",L"SimRig Video Router  |  v1.2.0 preview",SS_LEFT,20,16,650,26);
         ctl(L"STATIC",L"One source display, two independent four-corner video outputs.",SS_LEFT,20,44,650,22);
         ctl(L"BUTTON",L"Capture source",BS_GROUPBOX,16,74,665,117);
         ctl(L"STATIC",L"Game display",SS_LEFT,30,99,110,23);
@@ -716,37 +740,69 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         case ID_OPEN:if(!running){autoBusy=true;auto p=profileDialog(false);if(!p.empty()){if(loadProfile(p)){status(L"Profile loaded. Verify source and destination displays.");offerManualLink(p,true);}else alert(L"Profile could not be opened.");}autoBusy=false;}return 0;
         case ID_SAVE:{if(!running){autoBusy=true;auto p=profileDialog(true);if(!p.empty()){if(saveProfile(p)){status(L"Profile saved.");offerManualLink(p,false);}else alert(L"Profile could not be saved.");}autoBusy=false;}return 0;}
         }break;}
-    case WM_COPYDATA:return handleBridge(reinterpret_cast<const COPYDATASTRUCT*>(lp));
+    case WM_COPYDATA:
+#ifdef SVR_EMBEDDED
+        return FALSE; // only the exported in-process API may control the engine
+#else
+        return handleBridge(reinterpret_cast<const COPYDATASTRUCT*>(lp));
+#endif
     case WM_HOTKEY:if(wp==90){if(running)stopOutputs();return 0;}break;
     case WM_TIMER:if(wp==34){if(pendingSelect<0)pollCar();return 0;}if(wp==33){KillTimer(w,33);int i=pendingSelect;pendingSelect=-1;if(!running&&i>=0&&!selector)beginSelect(i);return 0;}break;
     case WM_DISPLAYCHANGE:if(running){stopOutputs();status(L"Display configuration changed. Refresh displays and restart outputs.");}return 0;
-    case WM_CLOSE:if(selector)DestroyWindow(selector);if(imageWindow)closeImage(imageWindow,false);KillTimer(w,34);if(running)stopOutputs();if(defaultWriteBlocked)alert(L"Last settings were not saved because the selected default profile could not be restored. Existing files were kept.");else if(!svr::profiles::isDirectory(profileRoot)||!saveProfile(defaultProfile()))alert(L"Last settings could not be saved to the selected profile folder.");DestroyWindow(w);return 0;
+    case WM_CLOSE:if(selector)DestroyWindow(selector);if(imageWindow)closeImage(imageWindow,false);KillTimer(w,34);KillTimer(w,33);pendingSelect=-1;if(running)stopOutputs();if(defaultWriteBlocked)alert(L"Last settings were not saved because the selected default profile could not be restored. Existing files were kept.");else if(!svr::profiles::isDirectory(profileRoot)||!saveProfile(defaultProfile()))alert(L"Last settings could not be saved to the selected profile folder.");DestroyWindow(w);return 0;
     case WM_DESTROY:if(stopHotkey)UnregisterHotKey(w,90);PostQuitMessage(0);return 0;
     }
     return DefWindowProcW(w,msg,wp,lp);
 }
-static LRESULT CALLBACK OutputProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATEANDEAT;if(msg==WM_ERASEBKGND)return 1;if(msg==WM_CLOSE){PostMessageW(mainWindow,WM_COMMAND,MAKEWPARAM(ID_START,BN_CLICKED),0);return 0;}return DefWindowProcW(w,msg,wp,lp);}
+static LRESULT CALLBACK OutputProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATEANDEAT;if(msg==WM_ERASEBKGND)return 1;if(msg==WM_CLOSE){if(running)PostMessageW(mainWindow,WM_COMMAND,MAKEWPARAM(ID_START,BN_CLICKED),0);return 0;}return DefWindowProcW(w,msg,wp,lp);}
 static bool registerClass(const wchar_t* name,WNDPROC proc,HBRUSH bg){WNDCLASSEXW c{};c.cbSize=sizeof(c);c.hInstance=inst;c.lpfnWndProc=proc;c.lpszClassName=name;c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hIcon=LoadIconW(nullptr,IDI_APPLICATION);c.hbrBackground=bg;c.style=CS_DBLCLKS;return RegisterClassExW(&c)!=0;}
-int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){
-    int argc=0;LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
-    if(argv){for(int i=1;i<argc;++i)if(std::wstring_view(argv[i])==L"--simhub")bridgeLaunch=true;LocalFree(argv);}
-    inst=h;INITCOMMONCONTROLSEX icc{sizeof(icc),ICC_BAR_CLASSES};InitCommonControlsEx(&icc);SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#ifdef SVR_EMBEDDED
+#include "embedded_api.h"
+#endif
+static int runRouter(HINSTANCE h,int show){
+    inst=h;INITCOMMONCONTROLSEX icc{sizeof(icc),ICC_BAR_CLASSES};InitCommonControlsEx(&icc);
+#ifdef SVR_EMBEDDED
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#else
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#endif
     uiFont=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
     if(!registerClass(MainClass,MainProc,(HBRUSH)(COLOR_BTNFACE+1))||!registerClass(SelectClass,SelectProc,(HBRUSH)(COLOR_WINDOW+1))||!registerClass(ViewClass,OutputProc,(HBRUSH)GetStockObject(BLACK_BRUSH))||!registerClass(ImageClass,ImageProc,(HBRUSH)(COLOR_BTNFACE+1)))return 1;
     RECT wanted{0,0,698,745};AdjustWindowRectEx(&wanted,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,0,0);
-    HWND w=CreateWindowExW(0,MainClass,L"SimRig Video Router",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,wanted.right-wanted.left,wanted.bottom-wanted.top,nullptr,nullptr,h,nullptr);
+    HWND w=CreateWindowExW(
+#ifdef SVR_EMBEDDED
+        WS_EX_TOOLWINDOW,
+#else
+        0,
+#endif
+        MainClass,L"SimRig Video Router",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,wanted.right-wanted.left,wanted.bottom-wanted.top,nullptr,nullptr,h,nullptr);
     if(!w)return 1;
     // Keep controls away from the capture source when a spare monitor is available.
     int controlMon=-1; long long areaBest=0;
     for(size_t i=0;i<monitors.size();i++)if((int)i!=sourceIndex&&(int)i!=outputs[0].display&&(int)i!=outputs[1].display&&monWidth(monitors[i])>=720&&monHeight(monitors[i])>=800){long long area=(long long)monWidth(monitors[i])*monHeight(monitors[i]);if(area>areaBest){areaBest=area;controlMon=(int)i;}}
     if(controlMon>=0){auto r=monitors[controlMon].rect;SetWindowPos(w,nullptr,r.left+24,r.top+24,0,0,SWP_NOSIZE|SWP_NOZORDER);}
+#ifdef SVR_EMBEDDED
+    (void)show;
+    embeddedReady();
+#else
     ShowWindow(w,show);UpdateWindow(w);
+#endif
     using Clock=std::chrono::steady_clock;auto next=Clock::now();bool wasRunning=false;MSG msg{};bool quit=false;
     // High-resolution waitable timer: pace video without busy-spinning or changing the system timer resolution.
     HANDLE pace=CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_MODIFY_STATE|SYNCHRONIZE); // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
     if(!pace)pace=CreateWaitableTimerW(nullptr,FALSE,nullptr);
     while(!quit){while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT){quit=true;break;}TranslateMessage(&msg);DispatchMessageW(&msg);}if(quit)break;
-        if(!running){wasRunning=false;MsgWaitForMultipleObjectsEx(0,nullptr,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);continue;}
+#ifdef SVR_EMBEDDED
+        if(embeddedShouldStop()){SendMessageW(w,WM_CLOSE,0,0);break;}
+        embeddedProcess();
+#endif
+        if(!running){wasRunning=false;MsgWaitForMultipleObjectsEx(0,nullptr,
+#ifdef SVR_EMBEDDED
+            100,
+#else
+            INFINITE,
+#endif
+            QS_ALLINPUT,MWMO_INPUTAVAILABLE);continue;}
         auto now=Clock::now();if(!wasRunning){lastStats=GetTickCount64();retryAt=0;frames=0;captureWasLost=false;next=now;wasRunning=true;}
         if(now>=next){tick();auto period=std::chrono::microseconds(1000000/targetFps);next+=period;if(next<=Clock::now())next=Clock::now()+period;}
         if(!running)continue;
@@ -755,5 +811,12 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){
         if(pace&&SetWaitableTimer(pace,&due,0,nullptr,nullptr,FALSE))MsgWaitForMultipleObjectsEx(1,&pace,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         else {DWORD ms=(DWORD)std::max<long long>(1,(rem+999)/1000);MsgWaitForMultipleObjectsEx(0,nullptr,ms,QS_ALLINPUT,MWMO_INPUTAVAILABLE);}
     }
-    if(pace)CloseHandle(pace);for(auto&o:outputs)closeOutput(o);capture=Capture{};if(uiFont)DeleteObject(uiFont);return 0;
+    if(pace)CloseHandle(pace);for(auto&o:outputs)closeOutput(o);capture=Capture{};if(uiFont){DeleteObject(uiFont);uiFont=nullptr;}return 0;
 }
+#ifndef SVR_EMBEDDED
+int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){
+    int argc=0;LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+    if(argv){for(int i=1;i<argc;++i)if(std::wstring_view(argv[i])==L"--simhub")bridgeLaunch=true;LocalFree(argv);}
+    return runRouter(h,show);
+}
+#endif

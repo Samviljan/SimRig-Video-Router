@@ -39,7 +39,8 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
   simhub_preview:
-    if: github.ref == 'refs/heads/simhub-integration'
+    timeout-minutes: 15
+    if: github.ref == 'refs/heads/simhub-integrated'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: SimRigVideoRouter-SimHub-plugin-preview
-          path: dist/SimRigVideoRouter_v1.1.0_SimHubPlugin_preview.zip
+          path: dist/SimRigVideoRouter_v1.2.0_SimHubPlugin_preview.zip
           if-no-files-found: error
   draft_release:
     needs: windows

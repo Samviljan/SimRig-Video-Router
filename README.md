@@ -1,10 +1,10 @@
-# SimRig Video Router v1.1.0 preview — Windows 11 / x64
+# SimRig Video Router v1.2.0 preview — Windows 11 / x64
 
 A small native Windows application for routing two independent, perspective-corrected regions of a simulator display to separate physical screens. Supports an extended Windows desktop, including NVIDIA Surround triple-display configurations and independent physical mirror or rear-camera screens. No OBS, recording, encoder, network connection or simulator code injection is required.
 
 ## Optional SimHub integration (preview)
 
-See [SimHub plugin guide](simhub/README.md). The optional plugin supports start/stop, automatic game/car profiles, game lifecycle and Control Mapper actions. The native renderer is independent, and normal iRacing operation does not require SimHub. The stable 1.0.2 release remains recommended until this preview is tested in the simulator.
+See [SimHub plugin guide](simhub/README.md). The optional fully integrated plugin provides display selection, four-point capture, image settings, profile management and Control Mapper in SimHub, with an in-process DirectX DLL on a dedicated native thread. Normal standalone iRacing operation does not require SimHub. The stable 1.0.2 release remains recommended until this preview is tested in the simulator.
 
 ## Download
 

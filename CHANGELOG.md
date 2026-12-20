@@ -1,5 +1,12 @@
 # SimRig Video Router — release history
 
+## 1.2.0 integrated SimHub preview
+
+- Complete SimHub configuration page, without launching a Router EXE.
+- Dedicated in-process DirectX worker DLL for x64 and x86 SimHub hosts.
+- Native engine lifecycle smoke test; live simulator testing still required.
+- Existing image settings, car identities and profile folder preserved.
+
 ## 1.1.0 preview
 
 - Optional SimHub 9.13.13 plugin and local desktop message protocol.

@@ -51,8 +51,8 @@ another folder or reconnect and reselect it. No silent fallback to Documents.
 
 SIMHUB PREVIEW
 --------------
-The optional companion SimHub plugin is distributed separately. Select Enable
-SimHub link in this app or start it with --simhub. See simhub/README.md in
+The optional integrated SimHub plugin is distributed separately and does not
+require this EXE. Close this EXE before using the integrated plugin. See simhub/README.md in
 the corresponding source archive for installation and testing. The native
 Router remains fully independent.
 

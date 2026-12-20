@@ -14,7 +14,7 @@ using SimHub.Plugins;
 namespace SimRigVideoRouter.SimHub
 {
     [PluginName("SimRig Video Router")]
-    [PluginDescription("Control the independent GPU video router and select game/car profiles using SimHub telemetry.")]
+    [PluginDescription("Integrated GPU video router, display configuration and game/car profiles.")]
     [PluginAuthor("Samviljan")]
     public sealed class RouterPlugin : IPlugin, IDataPlugin, IWPFSettingsV2
     {
@@ -64,7 +64,6 @@ namespace SimRigVideoRouter.SimHub
             this.AttachDelegate(name: "DetectedCar", valueProvider: () => controller == null ? "" : controller.Car);
             this.AddAction(actionName: "StartOutputs", actionStart: (a,b) => Queue("START"));
             this.AddAction(actionName: "StopOutputs", actionStart: (a,b) => Queue("STOP"));
-            this.AddAction(actionName: "OpenRouter", actionStart: (a,b) => Queue("OPEN"));
             this.AddAction(actionName: "ReloadCarProfile", actionStart: (a,b) => Queue("RELOAD"));
         }
         public void DataUpdate(PluginManager pluginManager, ref GameData data)
@@ -107,6 +106,7 @@ namespace SimRigVideoRouter.SimHub
             var c=controller;if(c!=null)c.UpdateSettings(Settings);
             this.SaveCommonSettings("GeneralSettings", Settings);
         }
+        internal EngineState Current { get { var c=controller;return c==null?null:c.Current; } }
         internal string Status { get { return controller == null ? "Plugin stopped" : controller.State; } }
         internal string Detected { get { return controller == null ? "" : controller.Game + "  /  " + controller.Car; } }
         public System.Windows.Controls.Control GetWPFSettingsControl(PluginManager pluginManager) { return new RouterSettingsPanel(this); }

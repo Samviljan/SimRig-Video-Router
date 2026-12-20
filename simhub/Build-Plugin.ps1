@@ -16,11 +16,25 @@ if (!$exe) { throw 'MSBuild.exe was not found.' }
 if ($LASTEXITCODE -ne 0) { throw "Plugin build failed ($LASTEXITCODE)." }
 $dll = Join-Path $PSScriptRoot 'bin\Release\SimRigVideoRouter.SimHub.dll'
 if (!(Test-Path $dll)) { throw 'Plugin output missing.' }
+# Compile both native architectures; SimHub chooses the one matching its process.
+foreach ($arch in @('x64','x86')) {
+    & (Join-Path $PSScriptRoot 'Build-Engine.cmd') $arch
+    if ($LASTEXITCODE -ne 0) { throw "Native engine build/test failed ($arch)." }
+}
 $dist = Join-Path (Split-Path $PSScriptRoot) 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
-$zip = Join-Path $dist 'SimRigVideoRouter_v1.1.0_SimHubPlugin_preview.zip'
-if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
-Compress-Archive -LiteralPath @($dll,(Join-Path $PSScriptRoot 'README.md'),(Join-Path (Split-Path $PSScriptRoot) 'LICENSE')) -DestinationPath $zip
-Write-Host "Built: $dll"
-Write-Host "Packaged: $zip"
-Write-Host 'No SimHub SDK DLLs or user configuration were copied into the package.'
+$zip = Join-Path $dist 'SimRigVideoRouter_v1.2.0_SimHubPlugin_preview.zip'
+$stage = Join-Path ([System.IO.Path]::GetTempPath()) ('svr-integrated-' + [Guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    Copy-Item -LiteralPath $dll,(Join-Path $PSScriptRoot 'README.md'),(Join-Path (Split-Path $PSScriptRoot) 'LICENSE') -Destination $stage
+    foreach ($arch in @('x64','x86')) {
+        $dest = Join-Path $stage "SimRigVideoRouter\$arch"
+        New-Item -ItemType Directory -Force $dest | Out-Null
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "bin\Engine\$arch\SimRigVideoRouter.Engine.dll") -Destination $dest
+    }
+    if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip)
+    Write-Host "Packaged integrated plugin: $zip"
+} finally { if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }

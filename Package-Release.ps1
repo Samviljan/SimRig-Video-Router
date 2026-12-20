@@ -35,7 +35,7 @@ try {
     $pluginSource = Join-Path $sourceStage 'simhub'
     New-Item -ItemType Directory -Path $pluginSource -Force | Out-Null
     foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $root 'simhub') -File)) {
-        if ($file.Extension -in @('.cs','.csproj','.ps1','.md')) { Copy-Item -LiteralPath $file.FullName -Destination $pluginSource }
+        if ($file.Extension -in @('.cs','.csproj','.ps1','.md','.cmd')) { Copy-Item -LiteralPath $file.FullName -Destination $pluginSource }
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $compression = [System.IO.Compression.CompressionLevel]::Optimal

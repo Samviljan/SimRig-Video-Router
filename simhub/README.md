@@ -1,57 +1,60 @@
-# SimRig Video Router — SimHub plugin (1.1.0 preview)
+# SimRig Video Router — fully integrated SimHub plugin (1.2.0 preview)
 
-Optional integration for **SimHub 9.13.13** (.NET Framework 4.8). The native
-Router keeps the DirectX 11 capture/scaling pipeline. SimHub never receives
-video frames. Both applications must run in the same interactive Windows
-session at the same privilege level. No network listener is opened.
+For SimHub **9.13.13**, using .NET Framework 4.8 and native DirectX 11.
+All display routing, point selection, image settings and profile management
+are accessed from **Video Router** in SimHub. No standalone executable,
+external process or network connection is required. The point selection
+editor is a temporary window belonging to the integrated DLL; output video
+windows appear on the two selected displays. Rendering runs on a dedicated
+native worker thread, not SimHub's UI or telemetry thread.
 
-## Install / test
+## Installation
 
-1. Close the stable 1.0.2 Router and SimHub. Keep the stable files and back up your selected profile folder.
-2. Extract the **1.1.0 preview** native Win64 package to a new folder. Do not overwrite 1.0.2.
-3. Copy only `SimRigVideoRouter.SimHub.dll` into the installed SimHub folder,
-   usually `C:\Program Files (x86)\SimHub`. Restart SimHub and enable the
-   plugin in its additional plugins settings.
-4. Open **Video Router** in SimHub. Browse to the preview
-   `SimRigVideoRouter.exe`, then use **Open Router**. If the Router is already
-   running, tick **Enable SimHub link** in its own window.
-5. Configure the source display, two destinations and image settings in the
-   Router as before. Start and stop outputs in SimHub; choose **Save for this car**
-   in the Router for each game/car once. Existing iRacing CarID files still work.
-6. Optionally enable automatic start and stop. Auto-start waits for a matched
-   profile and does not continuously restart after a manual stop. The stop
-   option responds to an explicit game-stopped report, not a telemetry timeout.
-7. Test iRacing first, then LMU/ACC/AMS2 when SimHub reports a nonempty car ID
-   or full model name. Game/car identities are stored separately. In the
-   selected profile folder, non-iRacing cars get compact `cars\simhub_*.ini`
-   filenames with their complete identity metadata. A matching profile is
-   needed before automatic output start; otherwise configure and link it.
-8. Test Control Mapper actions **StartOutputs**, **StopOutputs**,
-   **OpenRouter**, **ReloadCarProfile**. Plugin also publishes Connected,
-   OutputsRunning, ProfileActive, DetectedGame and DetectedCar properties.
+1. Close SimHub and the standalone Router. Keep the stable installation and
+   back up your selected profile folder. Do not run both editions together.
+2. Extract the plugin ZIP. Copy **SimRigVideoRouter.SimHub.dll** and the
+   entire **SimRigVideoRouter** subfolder next to SimHub.exe (normally
+   `C:\Program Files (x86)\SimHub`). Replace the old 1.1.0 bridge DLL.
+   Keep the subfolder structure (x86 and x64 engines); the plugin
+   automatically chooses the process architecture.
+3. Start SimHub and enable **SimRig Video Router** under its additional
+   plugins settings. Open **Video Router**.
+4. Choose the capture display, FPS, destinations and **Select 4 points**
+   from the plugin. Use the delayed capture option if the SimHub window
+   covers the game. The existing crop editor is a temporary native dialog.
+5. Expand **Image settings** per output, select scaling and aspect ratio,
+   adjust the four image sliders and press **Apply image settings**.
+   Changes can be applied while outputs run.
+6. Start/stop outputs directly in the plugin. Ctrl+Alt+F10 remains the
+   emergency stop hotkey when available. Choose **Save default** to save
+   routing/settings; choose **Save for this car** after stopping outputs.
+   Manual profiles can be opened/saved from the plugin. An opened manual
+   profile disables automatic selection until you explicitly re-enable it.
+7. Existing profile-folder selection and car INI files are reused, including
+   iRacing CarID files. Other simulator profiles use game + car identity.
+   Automatic start/stop is optional. For automatic start a saved profile
+   must match. Control Mapper exposes StartOutputs, StopOutputs and
+   ReloadCarProfile. There is intentionally no OpenRouter action or EXE path.
+8. Test switching games in SimHub. On plugin unload the engine signals
+   shutdown and releases output windows and captures. On plugin reload a
+   fresh native thread starts once the prior thread has stopped.
 
-The native iRacing reader remains authoritative for iRacing. The plugin
-does not invent a numeric car ID if SimHub only reports a model name. For
-other games the exact SimHub game ID + car ID (or full model) is the key.
-If telemetry disappears, the external identity expires after six seconds;
-standalone iRacing detection continues. No file is guessed by partial name.
+## Build locally
 
-## Build locally against your installed SimHub
-
-Use Visual Studio with .NET desktop development and the .NET Framework 4.8
-targeting pack. From the project root (PowerShell):
+Install Visual Studio with .NET desktop development, .NET Framework 4.8
+targeting pack, Desktop development with C++ and Windows SDK. Run from the
+project root in PowerShell:
 
 ```powershell
 .\simhub\Build-Plugin.ps1 -SimHubDir 'C:\Program Files (x86)\SimHub'
 ```
 
-The script compiles against the installed SDK assemblies and packages only
-our plugin DLL, this guide and the GPLv3 license under `dist`. It does not
-install the plugin or redistribute any SimHub DLLs. The native EXE is built
-separately using the existing Build.cmd or GitHub Actions.
+The build produces a managed plugin and both architectures of the original
+native engine, packaged under dist. No SimHub SDK DLLs or user configuration
+are redistributed. CI tests both DLLs' in-process startup/shutdown/restart
+without GPU capture. Live SimHub, DXGI capture, multi-monitor output, and
+profile transitions still require testing on the simulator PC.
 
-This is an experimental integration until verified with live SimHub 9.13.13
-and the target simulator. Controls remain in the native window for detailed
-capture-point and image editing; the plugin provides launch/start/stop,
-reload, telemetry status and automatic lifecycle control. No use of private
-SimHub user data, third-party demo assets or undocumented raw telemetry.
+Note: the integrated edition loads native code into SimHub itself. Native
+graphics driver failures can affect the host process, unlike the completely
+independent standalone Router. Keep the stable edition as a fallback.
