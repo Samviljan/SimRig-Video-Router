@@ -1,4 +1,4 @@
-# SimRig Video Router v1.0.1 — Windows 11 / x64
+# SimRig Video Router v1.0.2 — Windows 11 / x64
 
 A small native Windows application for routing two independent, perspective-corrected regions of a simulator display to separate physical screens. Supports an extended Windows desktop, including NVIDIA Surround triple-display configurations and independent physical mirror or rear-camera screens. No OBS, recording, encoder, network connection or simulator code injection is required.
 
@@ -20,9 +20,9 @@ For normal use, download the `Win64.zip` asset from this repository's Releases p
 
 1. Close the old Router and keep your working previous-version folder (including the old EXE) as a backup.
 2. Back up `%LOCALAPPDATA%\SimRigVideoRouter` (including `cars`) and any manually saved `.ini` files. You may paste the path into File Explorer.
-3. Extract the new ZIP to a **different folder**, e.g. `SimRigVideoRouter_v1.0.1`.
-4. For a portable release, start `SimRigVideoRouter.exe` directly. If building from source, open `Build-and-Run.cmd`. Your existing Visual Studio Community/Build Tools installation with Desktop development with C++ and Windows SDK should suffice. The script locates the x64 compiler, builds the executable, runs geometry, settings/car parser, profile location/copy and Direct3D shader compilation tests, then launches the Router. If a build error occurs, the console remains open. Include the error text in a GitHub issue.
-5. The previous default configuration is read from the same local AppData directory unless you select another profile folder. Version 1.0.1 uses the same INI format and saves last-used settings on exit. The previous version will still use its original AppData folder.
+3. Extract the new ZIP to a **different folder**, e.g. `SimRigVideoRouter_v1.0.2`.
+4. For a portable release, start `SimRigVideoRouter.exe` directly. If building from source, open `Build-and-Run.cmd`. Your existing Visual Studio Community/Build Tools installation with Desktop development with C++ and Windows SDK should suffice. The script locates the x64 compiler, builds the executable, runs geometry, settings/car parser, profile location/copy/matching and Direct3D shader compilation tests, then launches the Router. If a build error occurs, the console remains open. Include the error text in a GitHub issue.
+5. The previous default configuration is read from the same local AppData directory unless you select another profile folder. Version 1.0.2 uses the same INI format and saves last-used settings on exit. The previous version will still use its original AppData folder.
 6. After build, you may start `bin\SimRigVideoRouter.exe` directly. No administrator access is required.
 
 If installing for the first time, download Visual Studio or Build Tools from https://visualstudio.microsoft.com/downloads/ and select **Desktop development with C++**, the native MSVC x64 compiler and Windows 10/11 SDK.
@@ -70,7 +70,7 @@ Stop the outputs before changing the profile folder. In the main window, click *
 - The default location is `%LOCALAPPDATA%\SimRigVideoRouter`, as in earlier versions. The chosen folder is remembered per Windows user in `HKCU\Software\SimRigVideoRouter`, independently of the INI files.
 - **Open profile...** and **Save profile...** start in the selected folder. You can manually navigate elsewhere without changing the configured folder.
 - `default.ini` in the selected folder contains the global routing and last-used settings, loaded at startup and saved on exit. If the new folder already has that file, its valid settings are loaded when selected; otherwise the current settings are saved there.
-- **Save for this car** and automatic selection use `cars\iracing_<CarID>.ini` below the same selected folder. A manually named INI is not automatically associated with a detected car; open it and use **Save for this car** once.
+- **Save for this car** and automatic selection use `cars\iracing_<CarID>.ini` below the same selected folder. A manually named INI can also match by a unique exact model name or SDK path, or by its stored CarID. For any filename, open the correct file and confirm the car-link prompt once.
 - When switching folders, choose **Yes** to copy existing saved INIs from the old root and its `cars` subfolder, **No** to use the destination as-is, or **Cancel** to keep the current folder. Copies never overwrite existing files; originals are retained. The destination's existing default and car profiles take priority.
 - Save any unsaved edits before switching: loading an existing default/car profile can change the active settings. If the folder becomes unavailable, reconnect and reselect it or choose another; the program does not fall back silently to Documents/AppData. Invalid default profiles are protected from automatic overwrite. Use a normal writable absolute Windows path (keep it shorter than around 220 characters).
 
@@ -81,15 +81,25 @@ Stop the outputs before changing the profile folder. In the main window, click *
 3. Stop outputs for corner adjustments; refine the crop, flip and image settings for both screens. You may preview image settings live, then stop outputs to save the profile.
 4. Click **Save for this car** and confirm the model. This saves both crops, flips and image settings to a model-specific profile. Existing car settings are replaced only after confirmation.
 5. Join a session with another car (e.g. BMW M4 GT3). Repeat steps 2–4 once. Then return to Porsche: its saved image settings and both crops should switch automatically, without recreating outputs.
-6. If a car has no stored profile, the current output settings are kept and the status explicitly reports that the car has no saved profile. Configure them, then save. Do not assume the previous car's camera crop is correct.
-7. To import a v0.1/manual profile for the detected car, open it with **Open profile...** while stopped, then **Save for this car**. Manual open can change routing; automatic car switches never do. You can turn auto-select off at any time.
+6. If a car has no matching profile, the current output settings are kept. Open the correct profile and link it, or configure and save for this car. Missing/invalid/ambiguous matches are retried every five seconds; a loaded profile is not reapplied on every poll. Do not assume the previous car's camera crop is correct.
+7. To import a manual profile for the detected car, open it with **Open profile...** while stopped. With auto mode enabled and a live car detected, confirm **Link profile to detected car** to create the stable CarID-specific copy. This prompt also appears after manually saving a profile. Choose No to keep the current manual settings without changing the saved car association. Alternatively use **Save for this car**. Opening a full manual profile can change routing; automatic car switches and opening a CarID-only INI preserve routing. You can turn auto-select off at any time.
 
-Profiles use `<selected profile folder>\cars\iracing_<CarID>.ini`. General monitor routing and last-used settings remain in `<selected profile folder>\default.ini`. These files stay local. Save/Open profile remains available for full manual profiles and backups. Current state is saved on exit; a new/unknown car retains the last used look until you configure or open a profile. No automatic support for LMU, ACC or AMS2 car identification in v1.0.1; manual routing works with their visible desktop images.
+Automatic selection checks the selected folder and its immediate `cars` subfolder only. Search priority is:
+
+1. `cars\iracing_<CarID>.ini` (the canonical file created by Save for this car).
+2. A root-level `iracing_<CarID>.ini`.
+3. INI with an explicit matching `[Car] ID`.
+4. A unique filename matching the full detected car model name or SDK car path, ignoring ASCII case, spaces and punctuation.
+
+A contradictory explicit ID or numeric filename is never accepted. Multiple equally ranked matches require a manual link; partial/fuzzy model names are not used. `default.ini` is never treated as a car profile. A successful automatic switch shows the loaded filename. Toggle auto-select off/on to reload the current car explicitly.
+
+Canonical profiles use `<selected profile folder>\cars\iracing_<CarID>.ini`. General monitor routing and last-used settings remain in `<selected profile folder>\default.ini`. These files stay local. Save/Open profile remains available for full manual profiles and backups. Current state is saved on exit; a new/unknown car retains the last used look until you configure or open a profile. No automatic support for LMU, ACC or AMS2 car identification in v1.0.2; manual routing works with their visible desktop images.
 
 ## Implementation / developer notes
 
 - `src/main.cpp`: Windows native interface, DXGI Desktop Duplication, single D3D11 source texture, two swapchains, profile storage and live image dialog.
 - `src/profile_paths.h`: shared profile path construction and non-destructive INI copy.
+- `src/car_profile_match.h`: deterministic matching, ambiguity handling and automatic-switch retry state.
 - `src/geometry.h`: convex four-corner validation + projective homography.
 - `src/image_settings.h`, `src/image_shader.h`: image settings/fit math and GPU filters.
 - `src/car_info.h`, `src/iracing_reader.h`: independent parser of relevant iRacing session YAML and read-only Windows shared-memory reader. Detects own driver using DriverInfo.DriverCarIdx and the corresponding Drivers CarIdx record's CarID and CarScreenName. Does not read simulator process memory, issue game commands or require SDK redistributable DLL.
@@ -99,11 +109,12 @@ Profiles use `<selected profile folder>\cars\iracing_<CarID>.ini`. General monit
 ## Validation and known limitations
 
 - Version 1.0 promotes the v0.2 functional baseline following the project maintainer's successful simulator testing, including iRacing car detection and automatic car-specific settings loading. No rendering, capture, telemetry or profile logic was changed for the promotion; the changes are version labels, Windows file-version metadata and documentation.
-- Version 1.0.1 changes profile location management only. Portable C++17 tests cover geometry, car parsing, image settings, profile paths and non-destructive profile copy. The Windows build also compiles GPU shaders. Check the Actions tab for build results and test the new folder picker on the target Windows computer. A long-duration stability test and a controlled performance comparison with OBS have not yet been completed.
+- Version 1.0.1 changes profile location management only. Portable C++17 tests cover geometry, car parsing, image settings, profile paths, non-destructive profile copy, deterministic car matching and retry/switch state. The Windows build also compiles GPU shaders. Check the Actions tab for build results and test the new folder picker on the target Windows computer. A long-duration stability test and a controlled performance comparison with OBS have not yet been completed.
+- Version 1.0.2 extends automatic profile resolution to exact model filenames and explicit CarIDs, with a manual linking prompt. Test the actual iRacing car transitions on the target PC.
 - The first saved car profile requires a live iRacing connection and a valid player CarID. Telemetry API changes or session transitions may delay detection. Actual update is typically at next one-second poll, not guaranteed instantaneous; auto changes are deferred while editing.
 - Desktop Duplication captures desktop content, not a separate in-engine video stream. Notifications over the selected area are captured too. The game must draw both intended views. A rotated 90/270-degree **source** is not supported; rotated destinations are allowed. Borderless mode remains recommended.
 - Performance is not measured. Run the same replay three times: no Router, Router Bilinear, Router Bicubic/Lanczos. Measure 1% lows, frame time, GPU 3D/Copy and CPU load rather than judging by filter tap count alone.
-- For a new release, first verify one display, then both displays; check Fit/Fill, all image sliders, hotkey, loss/recovery, Porsche -> BMW -> Porsche and a car without a profile. Confirm the original 7680 × 1440 driving view remains intact. For 1.0.1, also test choosing a new folder, copying existing car profiles, restarting the program, reopening/saving a manual profile and switching between two cars.
+- For a new release, first verify one display, then both displays; check Fit/Fill, all image sliders, hotkey, loss/recovery, Porsche -> BMW -> Porsche and a car without a profile. Confirm the original 7680 × 1440 driving view remains intact. Also test choosing a new folder, copying existing car profiles, restarting the program, reopening/saving a manual profile and switching between two cars.
 
 ## License
 

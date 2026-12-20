@@ -26,6 +26,14 @@ crops/settings, stop the outputs, then choose Save for this car. The Router
 loads that car's saved crop and look automatically next time. Monitor routing
 and maximum FPS remain global. Manual profiles work in other simulators too.
 
+Auto-select also accepts a uniquely matching full car model filename or
+SDK car path in the selected folder or its cars subfolder. It never uses
+partial names. If a match is missing or ambiguous, Open profile..., choose
+the correct INI and confirm Link profile to detected car. This creates a
+CarID-specific copy without changing the original. With auto mode enabled
+the same link prompt appears after manual Save. Missing or invalid
+profiles are retried every five seconds. The status shows the loaded file.
+
 PROFILE FOLDER
 --------------
 Stop outputs and use Browse... under Profile folder to select a writable

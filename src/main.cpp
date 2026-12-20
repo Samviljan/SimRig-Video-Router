@@ -30,6 +30,7 @@
 #include "image_shader.h"
 #include "iracing_reader.h"
 #include "profile_paths.h"
+#include "car_profile_match.h"
 using Microsoft::WRL::ComPtr;
 using svr::Point; using svr::Quad; using svr::Homography;
 
@@ -193,7 +194,7 @@ static bool autoBusy=false;
 static bool autoCar=true;
 static svr::IracingReader carReader;
 static std::optional<svr::CarInfo> currentCar;
-static int handledCar=-1;
+static svr::profiles::AutoSelection autoSelection;
 static void status(const std::wstring& s){if(statusLabel)SetWindowTextW(statusLabel,s.c_str());}
 static int comboIndex(HWND w){return (int)SendMessageW(w,CB_GETCURSEL,0,0);}
 static void comboSet(HWND w,int i){SendMessageW(w,CB_SETCURSEL,i,0);}
@@ -340,6 +341,13 @@ static bool saveProfile(const std::wstring& path){if(path.empty())return false;s
 }
 static bool loadProfile(const std::wstring& path){if(path.empty()||GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES)return false;
     std::array<Look,2> looks{};if(!readLook(path,looks))return false;
+    // A CarID-only file has no monitor routing. Opening it manually must
+    // preserve the same global routing that an automatic load preserves.
+    constexpr wchar_t absent[]=L"__SVR_NO_ROUTING__";
+    if(getIni(path,L"General",L"Source",absent)==absent&&
+       getIni(path,L"General",L"FPS",absent)==absent&&
+       getIni(path,L"Output1",L"Display",absent)==absent&&
+       getIni(path,L"Output2",L"Display",absent)==absent){applyLook(looks);return true;}
     auto src=getIni(path,L"General",L"Source");int idx=findMon(src);if(idx>=0)sourceIndex=idx;else if(!src.empty())sourceIndex=-1;
     int fps=GetPrivateProfileIntW(L"General",L"FPS",60,path.c_str());targetFps=fps==30||fps==120?fps:60;
     for(int i=0;i<2;i++){auto sec=L"Output"+std::to_wstring(i+1);outputs[i].display=findMon(getIni(path,sec.c_str(),L"Display"));}
@@ -349,19 +357,93 @@ static std::wstring widen(const std::string& str){if(str.empty())return L"";UINT
 static std::wstring carName(const svr::CarInfo& car){auto name=widen(car.name);return (name.empty()?L"Car":name)+L" (ID "+std::to_wstring(car.id)+L")";}
 static std::wstring carProfile(int id){return svr::profiles::carFile(profileRoot,id).wstring();}
 static void carMessage(const std::wstring&s){if(carStatus)SetWindowTextW(carStatus,s.c_str());}
-static void pollCar(){if(autoBusy||selector||imageWindow)return;auto r=carReader.poll();if(r.state==svr::IracingReader::State::Retry)return;
-    if(!r.car){currentCar.reset();handledCar=-1;SetWindowTextW(carLabel,r.state==svr::IracingReader::State::Offline?L"iRacing: waiting for a session":L"iRacing: no player car detected");EnableWindow(bindCarBtn,FALSE);carMessage(autoCar?L"Auto mode is waiting. The current output settings are kept.":L"Manual profile mode.");return;}
-    currentCar=r.car;std::wstring label=L"Detected: "+carName(*currentCar);SetWindowTextW(carLabel,label.c_str());EnableWindow(bindCarBtn,!running);
-    if(!autoCar){carMessage(L"Manual mode. The detected car can still be saved.");return;}
-    if(!svr::profiles::isDirectory(profileRoot)){handledCar=-1;carMessage(L"Profile folder unavailable. Choose or reconnect the folder.");return;}
-    if(handledCar==currentCar->id)return;handledCar=currentCar->id;auto path=carProfile(currentCar->id);std::array<Look,2> looks{};
-    if(!path.empty()&&GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES){if(readLook(path,looks)){applyLook(looks);carMessage(L"Car profile loaded automatically. Display routing is unchanged.");}else carMessage(L"Car profile invalid. Current settings retained.");}
-    else carMessage(L"No saved profile in the selected folder. Configure and save for this car.");
+static std::optional<int> storedCarId(const std::filesystem::path& path){
+    constexpr wchar_t missing[]=L"__SVR_NO_ID__";
+    const auto text=getIni(path.wstring(),L"Car",L"ID",missing);
+    if(text==missing)return {};
+    try{size_t end=0;int id=std::stoi(text,&end);if(end==text.size()&&id>=0)return id;}catch(const std::exception&){}
+    return -1; // malformed explicit ID: never guess from its filename
 }
-static void saveForCar(){if(!currentCar){alert(L"No iRacing player car has been detected. Join a session first.");return;}auto car=*currentCar;auto path=carProfile(car.id);if(path.empty()||!svr::profiles::isDirectory(profileRoot)){alert(L"Profile folder unavailable. Choose or reconnect the folder first.");return;}std::error_code ec;std::filesystem::create_directory(svr::profiles::carsFolder(profileRoot),ec);if(ec||!svr::profiles::isDirectory(svr::profiles::carsFolder(profileRoot))){alert(L"Could not create the cars subfolder in the selected profile folder.");return;}autoBusy=true;std::wstring question=L"Save both current crop and image settings for "+carName(car)+L"?\n\n"+path+L"\n\nDisplay routing and FPS remain global. Existing car settings will be replaced.";int confirm=MessageBoxW(mainWindow,question.c_str(),L"Save for detected car",MB_YESNO|MB_ICONQUESTION);if(confirm!=IDYES){autoBusy=false;return;}
-    auto check=carReader.poll();if(check.state!=svr::IracingReader::State::Online||!check.car||check.car->id!=car.id){autoBusy=false;alert(L"The detected car changed or disconnected. Nothing was saved. Try again.");pollCar();return;}
-    syncSettings();auto tmp=path+L".tmp";DeleteFileW(tmp.c_str());bool ok=writeLook(tmp);ok&=setIni(tmp,L"Car",L"ID",std::to_wstring(car.id));ok&=setIni(tmp,L"Car",L"Name",widen(car.name));WritePrivateProfileStringW(nullptr,nullptr,nullptr,tmp.c_str());if(ok)ok=MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;if(!ok){DeleteFileW(tmp.c_str());autoBusy=false;alert(L"Car profile could not be saved.");return;}
-    handledCar=car.id;autoBusy=false;carMessage(L"Saved for this car. The settings will be loaded automatically on return.");
+static void showDetectedCar(){
+    if(!currentCar)return;
+    const auto label=L"Detected: "+carName(*currentCar);
+    SetWindowTextW(carLabel,label.c_str());EnableWindow(bindCarBtn,!running);
+}
+static void pollCar(){
+    if(autoBusy||selector||imageWindow)return;
+    auto r=carReader.poll();if(r.state==svr::IracingReader::State::Retry)return;
+    if(!r.car){
+        currentCar.reset();autoSelection.reset();
+        SetWindowTextW(carLabel,r.state==svr::IracingReader::State::Offline?L"iRacing: waiting for a session":L"iRacing: no player car detected");
+        EnableWindow(bindCarBtn,FALSE);carMessage(autoCar?L"Auto mode is waiting. The current output settings are kept.":L"Manual profile mode.");return;
+    }
+    currentCar=r.car;showDetectedCar();autoSelection.observe(currentCar->id);
+    if(!autoCar){carMessage(L"Manual mode. The detected car can still be saved.");return;}
+    const auto now=GetTickCount64();
+    if(!autoSelection.shouldAttempt(currentCar->id,now))return;
+    autoSelection.attempted(now);
+    if(!svr::profiles::isDirectory(profileRoot)){carMessage(L"Profile folder unavailable. Choose or reconnect the folder.");return;}
+    bool failed=false;const auto match=svr::profiles::resolveProfile(profileRoot,*currentCar,storedCarId,failed);
+    if(failed){carMessage(L"Could not read all profile files. Check folder access. Retrying.");return;}
+    if(match.state==svr::profiles::MatchState::Ambiguous){
+        carMessage(L"Multiple profiles match. Open the correct profile and link it to this car.");return;
+    }
+    if(match.state==svr::profiles::MatchState::Missing){
+        carMessage(L"No matching car profile. Open the correct INI and link it to this car.");return;
+    }
+    std::array<Look,2> looks{};
+    if(!readLook(match.file.wstring(),looks)){carMessage(L"Matching profile is invalid. Current settings retained; retrying.");return;}
+    applyLook(looks);autoSelection.settle(currentCar->id);
+    carMessage(L"Auto-loaded: "+match.file.filename().wstring()+L" (routing unchanged).");
+}
+static void saveForCar(bool linkManual=false){
+    if(!currentCar){alert(L"No iRacing player car has been detected. Join a session first.");return;}
+    const auto car=*currentCar;const auto path=carProfile(car.id);
+    if(path.empty()||!svr::profiles::isDirectory(profileRoot)){alert(L"Profile folder unavailable. Choose or reconnect the folder first.");return;}
+    const auto directory=svr::profiles::carsFolder(profileRoot);
+    // Ask before creating a copy or replacing an existing car profile.
+    const bool wasBusy=autoBusy;autoBusy=true;
+    std::wstring question=(linkManual?L"Use the profile you just opened or saved automatically for ":L"Save both current crop and image settings for ")+carName(car)+
+        L"?\n\n"+path+L"\n\nThis saves a CarID-specific copy of the current image settings. Display routing and FPS remain global. Existing car settings will be replaced; the original manual file is kept.";
+    const int confirm=MessageBoxW(mainWindow,question.c_str(),linkManual?L"Link profile to detected car":L"Save for detected car",MB_YESNO|MB_ICONQUESTION);
+    if(confirm!=IDYES){autoBusy=wasBusy;return;}
+    auto check=carReader.poll();
+    if(check.state!=svr::IracingReader::State::Online||!check.car||check.car->id!=car.id){
+        autoBusy=wasBusy;autoSelection.reset();alert(L"The detected car changed or disconnected. Nothing was saved. Try again.");if(!autoBusy)pollCar();return;
+    }
+    std::error_code ec;std::filesystem::create_directory(directory,ec);
+    if(ec||!svr::profiles::isDirectory(directory)){autoBusy=wasBusy;alert(L"Could not create the cars subfolder in the selected profile folder.");return;}
+    syncSettings();
+    wchar_t temporary[MAX_PATH]{};
+    if(!GetTempFileNameW(directory.c_str(),L"svr",0,temporary)){autoBusy=wasBusy;alert(L"Could not create a temporary car profile.");return;}
+    const std::wstring tmp=temporary;
+    bool ok=writeLook(tmp);ok&=setIni(tmp,L"Car",L"ID",std::to_wstring(car.id));ok&=setIni(tmp,L"Car",L"Name",widen(car.name));
+    WritePrivateProfileStringW(nullptr,nullptr,nullptr,tmp.c_str());
+    if(ok)ok=MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
+    if(!ok){DeleteFileW(tmp.c_str());autoBusy=wasBusy;alert(L"Car profile could not be saved.");return;}
+    autoSelection.settle(car.id);autoBusy=wasBusy;
+    carMessage(L"Linked: "+std::filesystem::path(path).filename().wstring()+L". Auto-loads when this car is detected.");
+}
+// A manual file may have any filename. Explicitly offer a reliable CarID
+// association rather than silently guessing or changing the user's original.
+static void offerManualLink(const std::wstring& file,bool opened){
+    if(!autoCar)return;
+    const auto r=carReader.poll();
+    if(r.state!=svr::IracingReader::State::Online||!r.car)return;
+    if(currentCar&&currentCar->id!=r.car->id){
+        currentCar=r.car;showDetectedCar();autoSelection.reset();
+        carMessage(L"Car changed while the file dialog was open. Rechecking automatic profiles.");return;
+    }
+    currentCar=r.car;showDetectedCar();
+    // Opening a manual profile is a deliberate override for this car/session.
+    // Saving a manual profile is also an explicit current-settings choice.
+    autoSelection.settle(currentCar->id);
+    std::error_code ec;
+    if(std::filesystem::equivalent(std::filesystem::path(file),svr::profiles::carFile(profileRoot,currentCar->id),ec)&&!ec){
+        carMessage(L"CarID profile active: "+std::filesystem::path(file).filename().wstring());return;
+    }
+    carMessage(opened?L"Manual profile opened. Link it to this car for future automatic loading.":L"Manual profile saved. Link it to this car for future automatic loading.");
+    saveForCar(true);
 }
 // Modern shell dialogs deliberately set the selected folder, overriding the Windows
 // recent-folder history. The automatic folder never changes from a manual Save/Open.
@@ -453,7 +535,7 @@ static void chooseProfileFolder(){
     if(!loadProfile(nextDefault)){
         defaultWriteBlocked=true;alert(L"Profile folder changed, but default.ini could not be read. It will not be overwritten on exit.");
     }else restoreAutoSetting(nextDefault);
-    handledCar=-1;autoBusy=false;pollCar();
+    autoSelection.reset();autoBusy=false;pollCar();
     status(L"Profile folder updated. Save/Open and automatic car profiles now use this folder.");
 }
 static void refreshDisplays(){syncSettings();auto src=deviceName(sourceIndex),a=deviceName(outputs[0].display),b=deviceName(outputs[1].display);refreshMonitorList();sourceIndex=findMon(src);outputs[0].display=findMon(a);outputs[1].display=findMon(b);fillCombos();status(L"Displays refreshed. Verify source and destinations before starting.");}
@@ -488,7 +570,7 @@ static HWND delayBox;static int pendingSelect=-1;
 static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{mainWindow=w;
-        ctl(L"STATIC",L"SimRig Video Router  |  v1.0.1",SS_LEFT,20,16,650,26);
+        ctl(L"STATIC",L"SimRig Video Router  |  v1.0.2",SS_LEFT,20,16,650,26);
         ctl(L"STATIC",L"One source display, two independent four-corner video outputs.",SS_LEFT,20,44,650,22);
         ctl(L"BUTTON",L"Capture source",BS_GROUPBOX,16,74,665,117);
         ctl(L"STATIC",L"Game display",SS_LEFT,30,99,110,23);
@@ -531,11 +613,11 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         case ID_REFRESH:if(!running)refreshDisplays();return 0;
         case ID_FOLDER:if(!running&&pendingSelect<0)chooseProfileFolder();return 0;
         case ID_IMAGE1:case ID_IMAGE2:openImage(LOWORD(wp)==ID_IMAGE1?0:1);return 0;
-        case ID_AUTO:autoCar=SendMessageW(autoCheck,BM_GETCHECK,0,0)==BST_CHECKED;handledCar=-1;pollCar();return 0;
+        case ID_AUTO:autoCar=SendMessageW(autoCheck,BM_GETCHECK,0,0)==BST_CHECKED;autoSelection.reset();pollCar();return 0;
         case ID_BIND:if(!running)saveForCar();return 0;
         case ID_SELECT1:case ID_SELECT2:if(!running){int i=LOWORD(wp)==ID_SELECT1?0:1;if(SendMessageW(delayBox,BM_GETCHECK,0,0)==BST_CHECKED){pendingSelect=i;status(L"Capturing in 3 seconds. Return focus to the simulator now.");SetTimer(w,33,3000,nullptr);}else beginSelect(i);}return 0;
-        case ID_OPEN:if(!running){autoBusy=true;auto p=profileDialog(false);if(!p.empty()){if(loadProfile(p)){status(L"Profile loaded. Verify source and destination displays.");if(currentCar){handledCar=currentCar->id;carMessage(L"Manual profile opened. Save for this car to link it.");}}else alert(L"Profile could not be opened.");}autoBusy=false;}return 0;
-        case ID_SAVE:{if(!running){autoBusy=true;auto p=profileDialog(true);if(!p.empty()){if(saveProfile(p))status(L"Profile saved.");else alert(L"Profile could not be saved.");}autoBusy=false;}return 0;}
+        case ID_OPEN:if(!running){autoBusy=true;auto p=profileDialog(false);if(!p.empty()){if(loadProfile(p)){status(L"Profile loaded. Verify source and destination displays.");offerManualLink(p,true);}else alert(L"Profile could not be opened.");}autoBusy=false;}return 0;
+        case ID_SAVE:{if(!running){autoBusy=true;auto p=profileDialog(true);if(!p.empty()){if(saveProfile(p)){status(L"Profile saved.");offerManualLink(p,false);}else alert(L"Profile could not be saved.");}autoBusy=false;}return 0;}
         }break;}
     case WM_HOTKEY:if(wp==90){if(running)stopOutputs();return 0;}break;
     case WM_TIMER:if(wp==34){if(pendingSelect<0)pollCar();return 0;}if(wp==33){KillTimer(w,33);int i=pendingSelect;pendingSelect=-1;if(!running&&i>=0&&!selector)beginSelect(i);return 0;}break;

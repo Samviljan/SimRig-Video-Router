@@ -1,5 +1,13 @@
 # SimRig Video Router — release history
 
+## 1.0.2 — 2026-12-20
+
+- Fixed automatic profile resolution when a detected car's profile was stored as a manual INI rather than a canonical CarID file.
+- Search the selected folder and its cars subfolder: prefer the existing CarID file, then a root-level CarID file, explicit stored CarID, or a unique exact model-name/SDK-path match. Never use partial names or silently choose between ambiguous matches.
+- Offer an explicit CarID association when manually opening or saving a profile with auto mode enabled and a live detected car. The original manual file is preserved.
+- Retry missing, invalid or ambiguous matches after five seconds, and reevaluate on car changes or reconnects; loaded profiles are not repeatedly reapplied during editing.
+- Show the actual automatically loaded filename and clearer missing/ambiguous status messages. Global display routing stays unchanged on automatic switches and when manually opening a CarID-only INI.
+
 ## 1.0.1 — 2026-12-20
 
 - Added a persistent, user-selectable profile folder shared by manual profile dialogs, automatic iRacing car profiles and last-used settings.
