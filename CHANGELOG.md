@@ -1,5 +1,12 @@
 # SimRig Video Router — release history
 
+## 1.1.0 preview
+
+- Optional SimHub 9.13.13 plugin and local desktop message protocol.
+- Game/car identity profiles for SimHub-supported games, native iRacing profiles retained.
+- Optional automatic launch/start/stop, status properties and Control Mapper actions.
+- Preview: real SimHub/simulator compatibility and performance must be tested.
+
 ## 1.0.2 — 2026-12-20
 
 - Fixed automatic profile resolution when a detected car's profile was stored as a manual INI rather than a canonical CarID file.

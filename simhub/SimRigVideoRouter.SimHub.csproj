@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="Current" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
+    <Platform Condition="'$(Platform)'==''">AnyCPU</Platform>
+    <ProjectGuid>{C00FBC02-0ABC-4A28-8DB3-A0D043CAFE81}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <AssemblyName>SimRigVideoRouter.SimHub</AssemblyName>
+    <RootNamespace>SimRigVideoRouter.SimHub</RootNamespace>
+    <LangVersion>7.3</LangVersion>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <Optimize>true</Optimize>
+    <WarningLevel>4</WarningLevel>
+    <SimHubDir Condition="'$(SimHubDir)'==''">$(SIMHUB_INSTALL_PATH)</SimHubDir>
+    <SimHubDir Condition="'$(SimHubDir)'==''">$(MSBuildProgramFiles32)\SimHub</SimHubDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System"/>
+    <Reference Include="System.Core"/>
+    <Reference Include="System.Xaml"/>
+    <Reference Include="WindowsBase"/>
+    <Reference Include="PresentationCore"/>
+    <Reference Include="PresentationFramework"/>
+    <Reference Include="GameReaderCommon"><HintPath>$(SimHubDir)\GameReaderCommon.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="SimHub.Plugins"><HintPath>$(SimHubDir)\SimHub.Plugins.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="SimHub.Logging"><HintPath>$(SimHubDir)\SimHub.Logging.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="InputManagerCS"><HintPath>$(SimHubDir)\InputManagerCS.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="WoteverCommon"><HintPath>$(SimHubDir)\WoteverCommon.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="WoteverLocalization"><HintPath>$(SimHubDir)\WoteverLocalization.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(SimHubDir)\Newtonsoft.Json.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="log4net"><HintPath>$(SimHubDir)\log4net.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="MahApps.Metro"><HintPath>$(SimHubDir)\MahApps.Metro.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="AssemblyInfo.cs"/>
+    <Compile Include="BridgeClient.cs"/>
+    <Compile Include="RouterController.cs"/>
+    <Compile Include="RouterPlugin.cs"/>
+    <Compile Include="RouterSettingsPanel.cs"/>
+  </ItemGroup>
+  <Target Name="CheckSimHubSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(SimHubDir)\SimHub.Plugins.dll') Or !Exists('$(SimHubDir)\GameReaderCommon.dll')" Text="SimHub SDK assemblies not found. Set SimHubDir to the installed SimHub folder (9.13.13 recommended)."/>
+  </Target>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets"/>
+</Project>

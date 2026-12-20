@@ -38,6 +38,24 @@ jobs:
             dist/SimRigVideoRouter_v*_Source.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
+  simhub_preview:
+    if: github.ref == 'refs/heads/simhub-integration'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare official SimHub 9.13.13 SDK in temporary runner
+        shell: pwsh
+        run: ./simhub/Prepare-CI-SDK.ps1 -Destination "$env:RUNNER_TEMP\SimHubSDK"
+      - name: Compile plugin and package only original plugin files
+        shell: pwsh
+        run: ./simhub/Build-Plugin.ps1 -SimHubDir "$env:RUNNER_TEMP\SimHubSDK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SimRigVideoRouter-SimHub-plugin-preview
+          path: dist/SimRigVideoRouter_v1.1.0_SimHubPlugin_preview.zip
+          if-no-files-found: error
   draft_release:
     needs: windows
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

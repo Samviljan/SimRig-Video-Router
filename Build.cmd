@@ -27,12 +27,16 @@ cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /utf-8 /MT /Fo:bin\ /Fe:bin\ProfileTests
 if errorlevel 1 goto failed
 bin\ProfileTests.exe
 if errorlevel 1 goto failed
+cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /utf-8 /MT /Fo:bin\ /Fe:bin\BridgeTests.exe tests\simhub_bridge_test.cpp
+if errorlevel 1 goto failed
+bin\BridgeTests.exe
+if errorlevel 1 goto failed
 cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /MT /Fo:bin\ /Fe:bin\ShaderTests.exe tests\shader_test.cpp /link d3dcompiler.lib
 if errorlevel 1 goto failed
 bin\ShaderTests.exe
 if errorlevel 1 goto failed
 echo.
-echo Build OK: SimRig Video Router 1.0.2 - bin\SimRigVideoRouter.exe
+echo Build OK: SimRig Video Router 1.1.0 - bin\SimRigVideoRouter.exe
 exit /b 0
 :missing
 echo Microsoft Visual C++ x64 compiler not found.

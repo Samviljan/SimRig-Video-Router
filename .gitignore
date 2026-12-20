@@ -7,3 +7,6 @@
 /dist/
 *.res
 *.ini
+
+/simhub/bin/
+/simhub/obj/

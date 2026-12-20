@@ -31,6 +31,7 @@
 #include "iracing_reader.h"
 #include "profile_paths.h"
 #include "car_profile_match.h"
+#include "simhub_bridge.h"
 using Microsoft::WRL::ComPtr;
 using svr::Point; using svr::Quad; using svr::Homography;
 
@@ -188,13 +189,20 @@ public:
 static Capture capture;
 
 static HWND sourceCombo,fpsCombo,statusLabel,startBtn,selectBtn[2],targetCombo[2],flipBox[2],sceneLabel[2];
-static HWND refreshBtn,saveBtn,openBtn,autoCheck,carLabel,carStatus,bindCarBtn,folderEdit,folderBtn;
+static HWND refreshBtn,saveBtn,openBtn,autoCheck,carLabel,carStatus,bindCarBtn,folderEdit,folderBtn,bridgeCheck;
 static HWND imageBtn[2];
 static bool autoBusy=false;
 static bool autoCar=true;
 static svr::IracingReader carReader;
-static std::optional<svr::CarInfo> currentCar;
-static svr::profiles::AutoSelection autoSelection;
+struct VehicleContext{
+    std::optional<svr::CarInfo> iracing;
+    std::optional<svr::bridge::Vehicle> simhub;
+    std::string key()const{return iracing?"iracing:"+std::to_string(iracing->id):"simhub:"+svr::bridge::identity(*simhub);}
+};
+static std::optional<VehicleContext> currentCar;
+static svr::bridge::Selection autoSelection;
+static svr::bridge::LiveData simhubData;
+static bool bridgeEnabled=false,bridgeLaunch=false;
 static void status(const std::wstring& s){if(statusLabel)SetWindowTextW(statusLabel,s.c_str());}
 static int comboIndex(HWND w){return (int)SendMessageW(w,CB_GETCURSEL,0,0);}
 static void comboSet(HWND w,int i){SendMessageW(w,CB_SETCURSEL,i,0);}
@@ -227,9 +235,9 @@ static bool validateRouting(){
     for(auto&o:outputs){if(o.display==sourceIndex){lastError=L"Destination cannot be the capture source (would cause feedback).";return false;}if(o.display>=(int)monitors.size()){lastError=L"Destination display not found. Refresh displays.";return false;}Homography h;if(o.display>=0&&!svr::makeHomography(o.q,h)){lastError=L"An output has invalid corner points.";return false;}}
     return true;
 }
-static void startOutputs(){syncSettings();if(!validateRouting()){alert(lastError);return;}
-    if(!capture.init(monitors[sourceIndex])){alert(lastError);capture=Capture{};return;}
-    for(auto& o:outputs)if(o.display>=0&&!capture.createOutput(o,monitors[o.display])){auto e=lastError;stopOutputs();alert(e);return;}
+static void startOutputs(bool interactive=true){syncSettings();auto report=[&](const std::wstring& e){status(e);if(interactive)alert(e);};if(!validateRouting()){report(lastError);return;}
+    if(!capture.init(monitors[sourceIndex])){report(lastError);capture=Capture{};return;}
+    for(auto& o:outputs)if(o.display>=0&&!capture.createOutput(o,monitors[o.display])){auto e=lastError;stopOutputs();report(e);return;}
     running=true;updateControls();status(stopHotkey?L"Running. Ctrl+Alt+F10 stops all outputs. Return focus to the simulator.":L"Running. Hotkey unavailable; Alt+Tab to controller and click Stop outputs.");
 }
 static ULONGLONG retryAt=0,lastStats=0;
@@ -355,9 +363,34 @@ static bool loadProfile(const std::wstring& path){if(path.empty()||GetFileAttrib
 }
 static std::wstring widen(const std::string& str){if(str.empty())return L"";UINT cp=CP_UTF8;DWORD flags=MB_ERR_INVALID_CHARS;int n=MultiByteToWideChar(cp,flags,str.data(),(int)str.size(),nullptr,0);if(!n){cp=CP_ACP;flags=0;n=MultiByteToWideChar(cp,flags,str.data(),(int)str.size(),nullptr,0);}if(n<=0)return L"";std::wstring w(n,L' ');MultiByteToWideChar(cp,flags,str.data(),(int)str.size(),w.data(),n);return w;}
 static std::wstring carName(const svr::CarInfo& car){auto name=widen(car.name);return (name.empty()?L"Car":name)+L" (ID "+std::to_wstring(car.id)+L")";}
-static std::wstring carProfile(int id){return svr::profiles::carFile(profileRoot,id).wstring();}
+static std::wstring contextName(const VehicleContext& car){
+    if(car.iracing)return L"iRacing: "+carName(*car.iracing);
+    const auto& v=*car.simhub;return widen(v.game)+L": "+widen(v.model.empty()?v.id:v.model);
+}
+static std::filesystem::path carProfile(const VehicleContext& car){
+    return car.iracing?svr::profiles::carFile(profileRoot,car.iracing->id):svr::bridge::profilePath(profileRoot,*car.simhub);
+}
+static std::wstring asciiWide(const std::string& str){return std::wstring(str.begin(),str.end());}
+static bool externalIdentityMatches(const std::filesystem::path& file,const svr::bridge::Vehicle& v){
+    return getIni(file.wstring(),L"SimHub",L"GameHex")==asciiWide(svr::bridge::hex(v.game))&&
+        getIni(file.wstring(),L"SimHub",L"CarHex")==asciiWide(svr::bridge::hex(v.id));
+}
+struct ContextReading{bool retry=false;std::optional<VehicleContext> car;};
+static ContextReading readContext(){
+    auto external=bridgeEnabled?simhubData.get(GetTickCount64()):std::nullopt;
+    if(external&&!svr::bridge::isIracing(external->game)){
+        if(external->id.empty())return {};
+        return {false,VehicleContext{{},external}};
+    }
+    // Preserve native iRacing numeric CarID and the existing profile files.
+    auto native=carReader.poll();
+    if(native.state==svr::IracingReader::State::Retry)return {true,{}};
+    if(native.car)return {false,VehicleContext{native.car,{}}};
+    return {};
+}
 static void carMessage(const std::wstring&s){if(carStatus)SetWindowTextW(carStatus,s.c_str());}
 static std::optional<int> storedCarId(const std::filesystem::path& path){
+    if(!getIni(path.wstring(),L"SimHub",L"GameHex").empty())return -1;
     constexpr wchar_t missing[]=L"__SVR_NO_ID__";
     const auto text=getIni(path.wstring(),L"Car",L"ID",missing);
     if(text==missing)return {};
@@ -366,81 +399,91 @@ static std::optional<int> storedCarId(const std::filesystem::path& path){
 }
 static void showDetectedCar(){
     if(!currentCar)return;
-    const auto label=L"Detected: "+carName(*currentCar);
+    const auto label=L"Detected: "+contextName(*currentCar);
     SetWindowTextW(carLabel,label.c_str());EnableWindow(bindCarBtn,!running);
 }
 static void pollCar(){
     if(autoBusy||selector||imageWindow)return;
-    auto r=carReader.poll();if(r.state==svr::IracingReader::State::Retry)return;
+    auto r=readContext();if(r.retry)return;
     if(!r.car){
         currentCar.reset();autoSelection.reset();
-        SetWindowTextW(carLabel,r.state==svr::IracingReader::State::Offline?L"iRacing: waiting for a session":L"iRacing: no player car detected");
+        SetWindowTextW(carLabel,bridgeEnabled?L"Waiting for SimHub / iRacing vehicle data":L"iRacing: waiting for a session");
         EnableWindow(bindCarBtn,FALSE);carMessage(autoCar?L"Auto mode is waiting. The current output settings are kept.":L"Manual profile mode.");return;
     }
-    currentCar=r.car;showDetectedCar();autoSelection.observe(currentCar->id);
+    currentCar=r.car;showDetectedCar();const auto key=currentCar->key();autoSelection.observe(key);
     if(!autoCar){carMessage(L"Manual mode. The detected car can still be saved.");return;}
     const auto now=GetTickCount64();
-    if(!autoSelection.shouldAttempt(currentCar->id,now))return;
+    if(!autoSelection.shouldAttempt(key,now))return;
     autoSelection.attempted(now);
     if(!svr::profiles::isDirectory(profileRoot)){carMessage(L"Profile folder unavailable. Choose or reconnect the folder.");return;}
-    bool failed=false;const auto match=svr::profiles::resolveProfile(profileRoot,*currentCar,storedCarId,failed);
-    if(failed){carMessage(L"Could not read all profile files. Check folder access. Retrying.");return;}
-    if(match.state==svr::profiles::MatchState::Ambiguous){
-        carMessage(L"Multiple profiles match. Open the correct profile and link it to this car.");return;
+    std::filesystem::path file;
+    if(currentCar->iracing){
+        bool failed=false;const auto match=svr::profiles::resolveProfile(profileRoot,*currentCar->iracing,storedCarId,failed);
+        if(failed){carMessage(L"Could not read all profile files. Check folder access. Retrying.");return;}
+        if(match.state==svr::profiles::MatchState::Ambiguous){carMessage(L"Multiple profiles match. Open the correct profile and link it to this car.");return;}
+        if(match.state==svr::profiles::MatchState::Unique)file=match.file;
+    }else{
+        const auto candidate=carProfile(*currentCar);std::error_code ec;
+        if(std::filesystem::is_regular_file(candidate,ec)){
+            if(!externalIdentityMatches(candidate,*currentCar->simhub)){carMessage(L"SimHub profile identity mismatch; file was not loaded.");return;}
+            file=candidate;
+        }
     }
-    if(match.state==svr::profiles::MatchState::Missing){
-        carMessage(L"No matching car profile. Open the correct INI and link it to this car.");return;
-    }
+    if(file.empty()){carMessage(L"No matching car profile. Open the correct INI and link it to this car.");return;}
     std::array<Look,2> looks{};
-    if(!readLook(match.file.wstring(),looks)){carMessage(L"Matching profile is invalid. Current settings retained; retrying.");return;}
-    applyLook(looks);autoSelection.settle(currentCar->id);
-    carMessage(L"Auto-loaded: "+match.file.filename().wstring()+L" (routing unchanged).");
+    if(!readLook(file.wstring(),looks)){carMessage(L"Matching profile is invalid. Current settings retained; retrying.");return;}
+    applyLook(looks);autoSelection.settle(key);
+    carMessage(L"Auto-loaded: "+file.filename().wstring()+L" (routing unchanged).");
 }
 static void saveForCar(bool linkManual=false){
-    if(!currentCar){alert(L"No iRacing player car has been detected. Join a session first.");return;}
-    const auto car=*currentCar;const auto path=carProfile(car.id);
+    if(!currentCar){alert(L"No player car detected. Join a session first.");return;}
+    const auto car=*currentCar;const auto path=carProfile(car);
     if(path.empty()||!svr::profiles::isDirectory(profileRoot)){alert(L"Profile folder unavailable. Choose or reconnect the folder first.");return;}
     const auto directory=svr::profiles::carsFolder(profileRoot);
-    // Ask before creating a copy or replacing an existing car profile.
+    // Do not overwrite an external file with incompatible identity metadata.
+    std::error_code ec;
+    if(car.simhub&&std::filesystem::exists(path,ec)&&!externalIdentityMatches(path,*car.simhub)){
+        alert(L"An existing SimHub profile has a different identity. Nothing was overwritten.");return;
+    }
     const bool wasBusy=autoBusy;autoBusy=true;
-    std::wstring question=(linkManual?L"Use the profile you just opened or saved automatically for ":L"Save both current crop and image settings for ")+carName(car)+
-        L"?\n\n"+path+L"\n\nThis saves a CarID-specific copy of the current image settings. Display routing and FPS remain global. Existing car settings will be replaced; the original manual file is kept.";
+    std::wstring question=(linkManual?L"Use the profile you just opened or saved automatically for ":L"Save both current crop and image settings for ")+contextName(car)+
+        L"?\n\n"+path.wstring()+L"\n\nThis saves a game/car-specific copy of current image settings. Display routing and FPS remain global. Existing car settings will be replaced; the original manual file is kept.";
     const int confirm=MessageBoxW(mainWindow,question.c_str(),linkManual?L"Link profile to detected car":L"Save for detected car",MB_YESNO|MB_ICONQUESTION);
     if(confirm!=IDYES){autoBusy=wasBusy;return;}
-    auto check=carReader.poll();
-    if(check.state!=svr::IracingReader::State::Online||!check.car||check.car->id!=car.id){
+    auto check=readContext();
+    if(check.retry||!check.car||check.car->key()!=car.key()){
         autoBusy=wasBusy;autoSelection.reset();alert(L"The detected car changed or disconnected. Nothing was saved. Try again.");if(!autoBusy)pollCar();return;
     }
-    std::error_code ec;std::filesystem::create_directory(directory,ec);
+    ec.clear();std::filesystem::create_directory(directory,ec);
     if(ec||!svr::profiles::isDirectory(directory)){autoBusy=wasBusy;alert(L"Could not create the cars subfolder in the selected profile folder.");return;}
-    syncSettings();
-    wchar_t temporary[MAX_PATH]{};
+    syncSettings();wchar_t temporary[MAX_PATH]{};
     if(!GetTempFileNameW(directory.c_str(),L"svr",0,temporary)){autoBusy=wasBusy;alert(L"Could not create a temporary car profile.");return;}
     const std::wstring tmp=temporary;
-    bool ok=writeLook(tmp);ok&=setIni(tmp,L"Car",L"ID",std::to_wstring(car.id));ok&=setIni(tmp,L"Car",L"Name",widen(car.name));
+    bool ok=writeLook(tmp);
+    if(car.iracing){ok&=setIni(tmp,L"Car",L"ID",std::to_wstring(car.iracing->id));ok&=setIni(tmp,L"Car",L"Name",widen(car.iracing->name));}
+    else{
+        const auto& v=*car.simhub;
+        ok&=setIni(tmp,L"SimHub",L"GameHex",asciiWide(svr::bridge::hex(v.game)));
+        ok&=setIni(tmp,L"SimHub",L"CarHex",asciiWide(svr::bridge::hex(v.id)));
+        ok&=setIni(tmp,L"SimHub",L"Model",widen(v.model));
+    }
     WritePrivateProfileStringW(nullptr,nullptr,nullptr,tmp.c_str());
     if(ok)ok=MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
     if(!ok){DeleteFileW(tmp.c_str());autoBusy=wasBusy;alert(L"Car profile could not be saved.");return;}
-    autoSelection.settle(car.id);autoBusy=wasBusy;
-    carMessage(L"Linked: "+std::filesystem::path(path).filename().wstring()+L". Auto-loads when this car is detected.");
+    autoSelection.settle(car.key());autoBusy=wasBusy;
+    carMessage(L"Linked: "+path.filename().wstring()+L". Auto-loads when this car is detected.");
 }
-// A manual file may have any filename. Explicitly offer a reliable CarID
-// association rather than silently guessing or changing the user's original.
 static void offerManualLink(const std::wstring& file,bool opened){
     if(!autoCar)return;
-    const auto r=carReader.poll();
-    if(r.state!=svr::IracingReader::State::Online||!r.car)return;
-    if(currentCar&&currentCar->id!=r.car->id){
+    const auto r=readContext();if(r.retry||!r.car)return;
+    if(currentCar&&currentCar->key()!=r.car->key()){
         currentCar=r.car;showDetectedCar();autoSelection.reset();
         carMessage(L"Car changed while the file dialog was open. Rechecking automatic profiles.");return;
     }
-    currentCar=r.car;showDetectedCar();
-    // Opening a manual profile is a deliberate override for this car/session.
-    // Saving a manual profile is also an explicit current-settings choice.
-    autoSelection.settle(currentCar->id);
+    currentCar=r.car;showDetectedCar();autoSelection.settle(currentCar->key());
     std::error_code ec;
-    if(std::filesystem::equivalent(std::filesystem::path(file),svr::profiles::carFile(profileRoot,currentCar->id),ec)&&!ec){
-        carMessage(L"CarID profile active: "+std::filesystem::path(file).filename().wstring());return;
+    if(std::filesystem::equivalent(std::filesystem::path(file),carProfile(*currentCar),ec)&&!ec){
+        carMessage(L"Car profile active: "+std::filesystem::path(file).filename().wstring());return;
     }
     carMessage(opened?L"Manual profile opened. Link it to this car for future automatic loading.":L"Manual profile saved. Link it to this car for future automatic loading.");
     saveForCar(true);
@@ -565,12 +608,62 @@ static LRESULT CALLBACK ImageProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){switch(ms
     case WM_DESTROY:imageWindow=nullptr;EnableWindow(mainWindow,TRUE);SetForegroundWindow(mainWindow);return 0;
     }return DefWindowProcW(w,msg,wp,lp);}
 static void openImage(int index){if(imageWindow||selector)return;imageIndex=index;previousImage=outputs[index].image;RECT plan{0,0,615,450};AdjustWindowRectEx(&plan,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,0,WS_EX_DLGMODALFRAME);RECT parent{};GetWindowRect(mainWindow,&parent);imageWindow=CreateWindowExW(WS_EX_DLGMODALFRAME,ImageClass,index==0?L"Image settings — Virtual mirror":L"Image settings — Rear camera",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,parent.left+26,parent.top+35,plan.right-plan.left,plan.bottom-plan.top,mainWindow,nullptr,inst,nullptr);if(!imageWindow){alert(L"Image settings could not be opened.");return;}EnableWindow(mainWindow,FALSE);ShowWindow(imageWindow,SW_SHOW);SetForegroundWindow(imageWindow);}
-static constexpr int ID_START=100,ID_REFRESH=101,ID_SAVE=102,ID_OPEN=103,ID_SOURCE=104,ID_FPS=105,ID_DELAY=106,ID_FOLDER=107,ID_SELECT1=111,ID_SELECT2=112,ID_TARGET1=121,ID_TARGET2=122,ID_FLIP1=131,ID_FLIP2=132,ID_IMAGE1=141,ID_IMAGE2=142,ID_AUTO=151,ID_BIND=152;
+static constexpr int ID_START=100,ID_REFRESH=101,ID_SAVE=102,ID_OPEN=103,ID_SOURCE=104,ID_FPS=105,ID_DELAY=106,ID_FOLDER=107,ID_SELECT1=111,ID_SELECT2=112,ID_TARGET1=121,ID_TARGET2=122,ID_FLIP1=131,ID_FLIP2=132,ID_IMAGE1=141,ID_IMAGE2=142,ID_AUTO=151,ID_BIND=152,ID_BRIDGE=153;
 static HWND delayBox;static int pendingSelect=-1;
+static bool bridgeBusy(){return autoBusy||selector||imageWindow||pendingSelect>=0;}
+static LRESULT bridgeReply(bool rejected=false){
+    using namespace svr::bridge;
+    std::uint32_t result=ReplyMagic;
+    if(bridgeEnabled)result|=Enabled;if(running)result|=Running;
+    if(bridgeBusy())result|=Busy;if(currentCar)result|=Detected;
+    if(currentCar&&autoSelection.settled(currentCar->key()))result|=ProfileActive;
+    if(autoCar)result|=AutoSelect;if(bridgeEnabled&&simhubData.get(GetTickCount64()))result|=TelemetryLive;
+    if(rejected)result|=Rejected;
+    return static_cast<LRESULT>(result);
+}
+static LRESULT handleBridge(const COPYDATASTRUCT* data){
+    using namespace svr::bridge;
+    if(!data||data->dwData!=MessageId||!data->lpData||data->cbData==0||data->cbData>MaxPacket)return FALSE;
+    auto cmd=parse(std::string_view(static_cast<const char*>(data->lpData),data->cbData));
+    if(!cmd)return bridgeReply(true);
+    if(cmd->kind==Kind::Status)return bridgeReply();
+    if(!bridgeEnabled)return bridgeReply(true);
+    if(cmd->kind==Kind::Online){
+        const auto now=GetTickCount64();auto previous=simhubData.get(now);
+        if(!previous||!(*previous==cmd->vehicle))autoSelection.reset();
+        simhubData.accept(cmd->vehicle,now);return bridgeReply();
+    }
+    if(cmd->kind==Kind::Offline){simhubData.clear();return bridgeReply();}
+    if(bridgeBusy())return bridgeReply(true);
+    switch(cmd->kind){
+        case Kind::Start:case Kind::AutoStart:
+            if(!running){
+                pollCar();
+                if(cmd->kind==Kind::AutoStart&&(!autoCar||!currentCar||!autoSelection.settled(currentCar->key())))return bridgeReply(true);
+                startOutputs(false);
+            }return bridgeReply(!running);
+        case Kind::Stop:if(running)stopOutputs();return bridgeReply();
+        case Kind::Show:ShowWindow(mainWindow,SW_RESTORE);SetForegroundWindow(mainWindow);return bridgeReply();
+        case Kind::Reload:if(!autoCar)return bridgeReply(true);autoSelection.reset();pollCar();return bridgeReply();
+        default:return bridgeReply(true);
+    }
+}
+static void initializeBridge(){
+    DWORD value=0,bytes=sizeof(value);
+    RegGetValueW(HKEY_CURRENT_USER,profileKey,L"SimHubLink",RRF_RT_REG_DWORD,nullptr,&value,&bytes);
+    bridgeEnabled=bridgeLaunch||value!=0;
+}
+static void toggleBridge(){
+    bridgeEnabled=SendMessageW(bridgeCheck,BM_GETCHECK,0,0)==BST_CHECKED;
+    DWORD value=bridgeEnabled?1:0;
+    if(RegSetKeyValueW(HKEY_CURRENT_USER,profileKey,L"SimHubLink",REG_DWORD,&value,sizeof(value))!=ERROR_SUCCESS)
+        status(L"SimHub link changed for this session; Windows could not remember the setting.");
+    simhubData.clear();autoSelection.reset();pollCar();
+}
 static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{mainWindow=w;
-        ctl(L"STATIC",L"SimRig Video Router  |  v1.0.2",SS_LEFT,20,16,650,26);
+        ctl(L"STATIC",L"SimRig Video Router  |  v1.1.0 preview",SS_LEFT,20,16,650,26);
         ctl(L"STATIC",L"One source display, two independent four-corner video outputs.",SS_LEFT,20,44,650,22);
         ctl(L"BUTTON",L"Capture source",BS_GROUPBOX,16,74,665,117);
         ctl(L"STATIC",L"Game display",SS_LEFT,30,99,110,23);
@@ -588,7 +681,7 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
             sceneLabel[i]=ctl(L"STATIC",L"",SS_LEFT,179,y+68,338,22);
             imageBtn[i]=ctl(L"BUTTON",L"Image settings...",BS_PUSHBUTTON|WS_TABSTOP,526,y+62,135,30,i==0?ID_IMAGE1:ID_IMAGE2);
         }
-        ctl(L"BUTTON",L"Automatic iRacing car profiles",BS_GROUPBOX,16,437,665,117);
+        ctl(L"BUTTON",L"Automatic game / car profiles",BS_GROUPBOX,16,437,665,117);
         autoCheck=ctl(L"BUTTON",L"Auto-select profile for detected car",BS_AUTOCHECKBOX|WS_TABSTOP,30,458,405,24,ID_AUTO);
         bindCarBtn=ctl(L"BUTTON",L"Save for this car",BS_PUSHBUTTON|WS_TABSTOP,510,453,154,31,ID_BIND);EnableWindow(bindCarBtn,FALSE);
         carLabel=ctl(L"STATIC",L"iRacing: waiting for a session",SS_LEFT,30,488,630,23);carStatus=ctl(L"STATIC",L"",SS_LEFT,30,514,630,33);
@@ -597,6 +690,8 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         folderBtn=ctl(L"BUTTON",L"Browse...",BS_PUSHBUTTON|WS_TABSTOP,547,579,118,31,ID_FOLDER);
         startBtn=ctl(L"BUTTON",L"Start outputs",BS_DEFPUSHBUTTON|WS_TABSTOP,20,637,175,38,ID_START);
         saveBtn=ctl(L"BUTTON",L"Save profile...",BS_PUSHBUTTON|WS_TABSTOP,207,637,140,38,ID_SAVE);openBtn=ctl(L"BUTTON",L"Open profile...",BS_PUSHBUTTON|WS_TABSTOP,359,637,140,38,ID_OPEN);
+        bridgeCheck=ctl(L"BUTTON",L"Enable SimHub link",BS_AUTOCHECKBOX|WS_TABSTOP,510,640,170,30,ID_BRIDGE);
+        initializeBridge();SendMessageW(bridgeCheck,BM_SETCHECK,bridgeEnabled?BST_CHECKED:BST_UNCHECKED,0);
         statusLabel=ctl(L"STATIC",L"",SS_LEFT,20,686,660,50);
         stopHotkey=RegisterHotKey(w,90,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F10)!=FALSE;
         refreshMonitorList();setDefaults();fillCombos();status(L"Choose the Surround source and separate destination monitors. Point selection uses a frozen preview.");
@@ -610,6 +705,7 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         return 0;}
     case WM_COMMAND:{switch(LOWORD(wp)){
         case ID_START:if(running)stopOutputs();else startOutputs();return 0;
+        case ID_BRIDGE:toggleBridge();return 0;
         case ID_REFRESH:if(!running)refreshDisplays();return 0;
         case ID_FOLDER:if(!running&&pendingSelect<0)chooseProfileFolder();return 0;
         case ID_IMAGE1:case ID_IMAGE2:openImage(LOWORD(wp)==ID_IMAGE1?0:1);return 0;
@@ -619,6 +715,7 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         case ID_OPEN:if(!running){autoBusy=true;auto p=profileDialog(false);if(!p.empty()){if(loadProfile(p)){status(L"Profile loaded. Verify source and destination displays.");offerManualLink(p,true);}else alert(L"Profile could not be opened.");}autoBusy=false;}return 0;
         case ID_SAVE:{if(!running){autoBusy=true;auto p=profileDialog(true);if(!p.empty()){if(saveProfile(p)){status(L"Profile saved.");offerManualLink(p,false);}else alert(L"Profile could not be saved.");}autoBusy=false;}return 0;}
         }break;}
+    case WM_COPYDATA:return handleBridge(reinterpret_cast<const COPYDATASTRUCT*>(lp));
     case WM_HOTKEY:if(wp==90){if(running)stopOutputs();return 0;}break;
     case WM_TIMER:if(wp==34){if(pendingSelect<0)pollCar();return 0;}if(wp==33){KillTimer(w,33);int i=pendingSelect;pendingSelect=-1;if(!running&&i>=0&&!selector)beginSelect(i);return 0;}break;
     case WM_DISPLAYCHANGE:if(running){stopOutputs();status(L"Display configuration changed. Refresh displays and restart outputs.");}return 0;
@@ -630,6 +727,8 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
 static LRESULT CALLBACK OutputProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATEANDEAT;if(msg==WM_ERASEBKGND)return 1;if(msg==WM_CLOSE){PostMessageW(mainWindow,WM_COMMAND,MAKEWPARAM(ID_START,BN_CLICKED),0);return 0;}return DefWindowProcW(w,msg,wp,lp);}
 static bool registerClass(const wchar_t* name,WNDPROC proc,HBRUSH bg){WNDCLASSEXW c{};c.cbSize=sizeof(c);c.hInstance=inst;c.lpfnWndProc=proc;c.lpszClassName=name;c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hIcon=LoadIconW(nullptr,IDI_APPLICATION);c.hbrBackground=bg;c.style=CS_DBLCLKS;return RegisterClassExW(&c)!=0;}
 int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){
+    int argc=0;LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+    if(argv){for(int i=1;i<argc;++i)if(std::wstring_view(argv[i])==L"--simhub")bridgeLaunch=true;LocalFree(argv);}
     inst=h;INITCOMMONCONTROLSEX icc{sizeof(icc),ICC_BAR_CLASSES};InitCommonControlsEx(&icc);SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     uiFont=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
     if(!registerClass(MainClass,MainProc,(HBRUSH)(COLOR_BTNFACE+1))||!registerClass(SelectClass,SelectProc,(HBRUSH)(COLOR_WINDOW+1))||!registerClass(ViewClass,OutputProc,(HBRUSH)GetStockObject(BLACK_BRUSH))||!registerClass(ImageClass,ImageProc,(HBRUSH)(COLOR_BTNFACE+1)))return 1;

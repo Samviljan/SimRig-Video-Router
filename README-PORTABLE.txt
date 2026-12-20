@@ -49,6 +49,13 @@ Original files remain in place. If the folder is unavailable, choose
 another folder or reconnect and reselect it. No silent fallback to Documents.
 
 
+SIMHUB PREVIEW
+--------------
+The optional companion SimHub plugin is distributed separately. Select Enable
+SimHub link in this app or start it with --simhub. See simhub/README.md in
+the corresponding source archive for installation and testing. The native
+Router remains fully independent.
+
 REQUIREMENTS AND NOTES
 ----------------------
 Windows 11 x64, a Direct3D 11-compatible GPU/driver, extended desktop displays.
