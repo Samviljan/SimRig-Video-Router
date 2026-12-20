@@ -6,24 +6,24 @@ The project is published under GPL-3.0-only. Each release includes a portable Wi
 
 1. Create a public GitHub repository named `SimRig-Video-Router` (empty, no initial README, license or gitignore; those files are included here).
 2. Populate its default branch from the complete project folder. Use git or GitHub Desktop; make sure the hidden `.github/workflows/build.yml` and `.gitignore` are included. Do not upload a single zipped source folder, `bin`, `dist`, AppData or personal profiles.
-3. Check the Actions tab. The Windows build should compile the executable, run geometry/settings/shader tests, and upload the three downloadable assets as a workflow artifact.
+3. Check the Actions tab. The Windows build should compile the executable, run geometry/settings/profile-path/shader tests, and upload the three downloadable assets as a workflow artifact.
 4. Test the portable binary on a Windows 11 x64 PC without Visual Studio installed. In particular test the GPU filter and two outputs.
 
 ## Create a release
 
-Every source version is identified by its matching Windows EXE ProductVersion. For the first release this is `1.0.0`.
+Every source version is identified by its matching Windows EXE ProductVersion. For the current patch this is `1.0.1`.
 
 From the repository folder in a terminal:
 
 ```powershell
-git tag -a v1.0.0 -m "SimRig Video Router 1.0.0"
-git push origin v1.0.0
+git tag -a v1.0.1 -m "SimRig Video Router 1.0.1"
+git push origin v1.0.1
 ```
 
 The tag workflow repeats the build and tests, rejects a version mismatch, verifies the archive checksums, and creates a **draft** GitHub release with:
 
-- `SimRigVideoRouter_v1.0.0_Win64.zip`
-- `SimRigVideoRouter_v1.0.0_Source.zip`
+- `SimRigVideoRouter_v1.0.1_Win64.zip`
+- `SimRigVideoRouter_v1.0.1_Source.zip`
 - `SHA256SUMS.txt`
 
 Open Releases, inspect the draft, download and test its binary, edit the release notes, and publish it when satisfied. The public download is then available through the repository's Releases page. A binary release is never published automatically by the workflow. Do not push another version tag without first updating `src/version.rc`, the UI version, CMake project version, README and changelog. Do not reuse a published release tag.

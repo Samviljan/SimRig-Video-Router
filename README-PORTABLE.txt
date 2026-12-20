@@ -26,8 +26,20 @@ crops/settings, stop the outputs, then choose Save for this car. The Router
 loads that car's saved crop and look automatically next time. Monitor routing
 and maximum FPS remain global. Manual profiles work in other simulators too.
 
-Data remains local. Settings are stored under:
+PROFILE FOLDER
+--------------
+Stop outputs and use Browse... under Profile folder to select a writable
+folder. The previous default location is:
 %LOCALAPPDATA%\SimRigVideoRouter
+
+The chosen folder is remembered for this Windows user. Save/Open profile
+dialogs start there; automatic car profiles are stored in the cars
+subfolder and last-used settings in default.ini. Choose Yes when changing
+folders to copy existing INIs without overwriting destination files, or
+No to use only the destination settings. Save unsaved edits first.
+Original files remain in place. If the folder is unavailable, choose
+another folder or reconnect and reselect it. No silent fallback to Documents.
+
 
 REQUIREMENTS AND NOTES
 ----------------------

@@ -13,7 +13,7 @@ if errorlevel 1 goto failed
 if not exist bin mkdir bin
 rc.exe /nologo /fo bin\SimRigVideoRouter.res src\version.rc
 if errorlevel 1 goto failed
-cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /MT /Fo:bin\ /Fe:bin\SimRigVideoRouter.exe src\main.cpp bin\SimRigVideoRouter.res /link /SUBSYSTEM:WINDOWS /MACHINE:X64 d3d11.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib comdlg32.lib shell32.lib comctl32.lib
+cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /MT /Fo:bin\ /Fe:bin\SimRigVideoRouter.exe src\main.cpp bin\SimRigVideoRouter.res /link /SUBSYSTEM:WINDOWS /MACHINE:X64 d3d11.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib comdlg32.lib shell32.lib comctl32.lib ole32.lib uuid.lib advapi32.lib
 if errorlevel 1 goto failed
 cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /MT /Fo:bin\ /Fe:bin\GeometryTests.exe tests\geometry_test.cpp
 if errorlevel 1 goto failed
@@ -23,12 +23,16 @@ cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /MT /Fo:bin\ /Fe:bin\SettingsTests.exe t
 if errorlevel 1 goto failed
 bin\SettingsTests.exe
 if errorlevel 1 goto failed
+cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /utf-8 /MT /Fo:bin\ /Fe:bin\ProfileTests.exe tests\profile_paths_test.cpp
+if errorlevel 1 goto failed
+bin\ProfileTests.exe
+if errorlevel 1 goto failed
 cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /MT /Fo:bin\ /Fe:bin\ShaderTests.exe tests\shader_test.cpp /link d3dcompiler.lib
 if errorlevel 1 goto failed
 bin\ShaderTests.exe
 if errorlevel 1 goto failed
 echo.
-echo Build OK: SimRig Video Router 1.0 - bin\SimRigVideoRouter.exe
+echo Build OK: SimRig Video Router 1.0.1 - bin\SimRigVideoRouter.exe
 exit /b 0
 :missing
 echo Microsoft Visual C++ x64 compiler not found.

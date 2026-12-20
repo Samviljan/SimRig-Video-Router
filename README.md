@@ -1,4 +1,4 @@
-# SimRig Video Router v1.0 — Windows 11 / x64
+# SimRig Video Router v1.0.1 — Windows 11 / x64
 
 A small native Windows application for routing two independent, perspective-corrected regions of a simulator display to separate physical screens. Supports an extended Windows desktop, including NVIDIA Surround triple-display configurations and independent physical mirror or rear-camera screens. No OBS, recording, encoder, network connection or simulator code injection is required.
 
@@ -6,8 +6,9 @@ A small native Windows application for routing two independent, perspective-corr
 
 For normal use, download the `Win64.zip` asset from this repository's Releases page, extract it, and run `SimRigVideoRouter.exe`. No compiler or development tools are required for supported Windows 11 x64 PCs. Download the matching Source ZIP if you want to inspect or build the project. See `LICENSE` for GPL v3 terms and `README-PORTABLE.txt` for quick-start instructions.
 
-## Features in the 1.0 release
+## Features
 
+- User-selectable, remembered profile folder for manual and automatic car profiles. Existing profiles can be copied without overwriting destination files.
 - Automatic iRacing player-car detection through the local, read-only iRacing SDK session information (CarID). Live/replay focus on another car does not intentionally select that car's profile.
 - Car-specific profiles contain both quadrilateral crops, horizontal flip and all image settings. Auto-switching updates the existing outputs without changing monitor assignments, source display or FPS.
 - Per-output **Image settings...** dialog with live controls while outputs run. Save settings commits the changes; Cancel restores previous values. The controller temporarily defers auto-profile changes while image settings, corner selection or file dialogs are open.
@@ -15,13 +16,13 @@ For normal use, download the `Win64.zip` asset from this repository's Releases p
 - Brightness, contrast, gamma and sharpening controls.
 - All UI and documentation in English. Existing v0.1 INI files retain their points and monitor settings; new fields default to original v0.1 behavior.
 
-## Update from v0.1 or v0.2
+## Update from an earlier version
 
 1. Close the old Router and keep your working previous-version folder (including the old EXE) as a backup.
-2. Optionally copy `%LOCALAPPDATA%\SimRigVideoRouter\default.ini` and any manually saved `.ini` files to a backup location. You may paste the path into File Explorer.
-3. Extract the new ZIP to a **different folder**, e.g. `SimRigVideoRouter_v1.0`.
-4. Open `Build-and-Run.cmd`. Your existing Visual Studio Community/Build Tools installation with Desktop development with C++ and Windows SDK should suffice. The script locates the x64 compiler, builds the executable, runs geometry, settings/car parser and Direct3D shader compilation tests, then launches the Router. If a build error occurs, the console remains open. Include the error text in a GitHub issue.
-5. The previous default configuration is read from the same local AppData directory. Version 1.0 uses the same profile format and saves settings on exit. The old program ignores unfamiliar keys; a backup remains recommended.
+2. Back up `%LOCALAPPDATA%\SimRigVideoRouter` (including `cars`) and any manually saved `.ini` files. You may paste the path into File Explorer.
+3. Extract the new ZIP to a **different folder**, e.g. `SimRigVideoRouter_v1.0.1`.
+4. For a portable release, start `SimRigVideoRouter.exe` directly. If building from source, open `Build-and-Run.cmd`. Your existing Visual Studio Community/Build Tools installation with Desktop development with C++ and Windows SDK should suffice. The script locates the x64 compiler, builds the executable, runs geometry, settings/car parser, profile location/copy and Direct3D shader compilation tests, then launches the Router. If a build error occurs, the console remains open. Include the error text in a GitHub issue.
+5. The previous default configuration is read from the same local AppData directory unless you select another profile folder. Version 1.0.1 uses the same INI format and saves last-used settings on exit. The previous version will still use its original AppData folder.
 6. After build, you may start `bin\SimRigVideoRouter.exe` directly. No administrator access is required.
 
 If installing for the first time, download Visual Studio or Build Tools from https://visualstudio.microsoft.com/downloads/ and select **Desktop development with C++**, the native MSVC x64 compiler and Windows 10/11 SDK.
@@ -62,6 +63,17 @@ These are relative shader-work descriptions, not measured RTX 4090 utilization o
 
 The filter, perspective transform, aspect remap, color and sharpening are executed in the GPU pixel shader; no normal per-frame CPU image readback. The editor takes one CPU snapshot only. Windows may still transfer frames between graphics adapters or through USB display software.
 
+## Profile folder
+
+Stop the outputs before changing the profile folder. In the main window, click **Browse...** under **Profile folder** and select an existing writable folder (you can create a new folder in the Windows folder picker). For example, choose `C:\SimRig\Profiles`.
+
+- The default location is `%LOCALAPPDATA%\SimRigVideoRouter`, as in earlier versions. The chosen folder is remembered per Windows user in `HKCU\Software\SimRigVideoRouter`, independently of the INI files.
+- **Open profile...** and **Save profile...** start in the selected folder. You can manually navigate elsewhere without changing the configured folder.
+- `default.ini` in the selected folder contains the global routing and last-used settings, loaded at startup and saved on exit. If the new folder already has that file, its valid settings are loaded when selected; otherwise the current settings are saved there.
+- **Save for this car** and automatic selection use `cars\iracing_<CarID>.ini` below the same selected folder. A manually named INI is not automatically associated with a detected car; open it and use **Save for this car** once.
+- When switching folders, choose **Yes** to copy existing saved INIs from the old root and its `cars` subfolder, **No** to use the destination as-is, or **Cancel** to keep the current folder. Copies never overwrite existing files; originals are retained. The destination's existing default and car profiles take priority.
+- Save any unsaved edits before switching: loading an existing default/car profile can change the active settings. If the folder becomes unavailable, reconnect and reselect it or choose another; the program does not fall back silently to Documents/AppData. Invalid default profiles are protected from automatic overwrite. Use a normal writable absolute Windows path (keep it shorter than around 220 characters).
+
 ## Automatic iRacing car profiles
 
 1. Enable **Auto-select profile for detected car**. Start a Test Drive session with a car, e.g. Porsche 911 GT3 R (992).
@@ -72,11 +84,12 @@ The filter, perspective transform, aspect remap, color and sharpening are execut
 6. If a car has no stored profile, the current output settings are kept and the status explicitly reports that the car has no saved profile. Configure them, then save. Do not assume the previous car's camera crop is correct.
 7. To import a v0.1/manual profile for the detected car, open it with **Open profile...** while stopped, then **Save for this car**. Manual open can change routing; automatic car switches never do. You can turn auto-select off at any time.
 
-Profiles use `%LOCALAPPDATA%\SimRigVideoRouter\cars\iracing_<CarID>.ini`. General monitor routing and last-used settings remain in `%LOCALAPPDATA%\SimRigVideoRouter\default.ini`. These files stay local. Save/Open profile remains available for full manual profiles and backups. Current state is saved on exit; a new/unknown car retains the last used look until you configure or open a profile. No automatic support for LMU, ACC or AMS2 car identification in v1.0; manual routing works with their visible desktop images.
+Profiles use `<selected profile folder>\cars\iracing_<CarID>.ini`. General monitor routing and last-used settings remain in `<selected profile folder>\default.ini`. These files stay local. Save/Open profile remains available for full manual profiles and backups. Current state is saved on exit; a new/unknown car retains the last used look until you configure or open a profile. No automatic support for LMU, ACC or AMS2 car identification in v1.0.1; manual routing works with their visible desktop images.
 
 ## Implementation / developer notes
 
 - `src/main.cpp`: Windows native interface, DXGI Desktop Duplication, single D3D11 source texture, two swapchains, profile storage and live image dialog.
+- `src/profile_paths.h`: shared profile path construction and non-destructive INI copy.
 - `src/geometry.h`: convex four-corner validation + projective homography.
 - `src/image_settings.h`, `src/image_shader.h`: image settings/fit math and GPU filters.
 - `src/car_info.h`, `src/iracing_reader.h`: independent parser of relevant iRacing session YAML and read-only Windows shared-memory reader. Detects own driver using DriverInfo.DriverCarIdx and the corresponding Drivers CarIdx record's CarID and CarScreenName. Does not read simulator process memory, issue game commands or require SDK redistributable DLL.
@@ -86,11 +99,11 @@ Profiles use `%LOCALAPPDATA%\SimRigVideoRouter\cars\iracing_<CarID>.ini`. Genera
 ## Validation and known limitations
 
 - Version 1.0 promotes the v0.2 functional baseline following the project maintainer's successful simulator testing, including iRacing car detection and automatic car-specific settings loading. No rendering, capture, telemetry or profile logic was changed for the promotion; the changes are version labels, Windows file-version metadata and documentation.
-- Portable tests (10,000 random quadrilaterals, multiple player-car YAML layouts, invalid car data, image setting range validation, aspect fit/fill) pass using C++17. The source-only 1.0 package has not itself been rebuilt or run on Windows in this creation environment; Build.cmd runs the Windows shader compilation test locally. A long-duration stability test and a controlled performance comparison with OBS have not yet been completed.
+- Version 1.0.1 changes profile location management only. Portable C++17 tests cover geometry, car parsing, image settings, profile paths and non-destructive profile copy. The Windows build also compiles GPU shaders. Check the Actions tab for build results and test the new folder picker on the target Windows computer. A long-duration stability test and a controlled performance comparison with OBS have not yet been completed.
 - The first saved car profile requires a live iRacing connection and a valid player CarID. Telemetry API changes or session transitions may delay detection. Actual update is typically at next one-second poll, not guaranteed instantaneous; auto changes are deferred while editing.
 - Desktop Duplication captures desktop content, not a separate in-engine video stream. Notifications over the selected area are captured too. The game must draw both intended views. A rotated 90/270-degree **source** is not supported; rotated destinations are allowed. Borderless mode remains recommended.
 - Performance is not measured. Run the same replay three times: no Router, Router Bilinear, Router Bicubic/Lanczos. Measure 1% lows, frame time, GPU 3D/Copy and CPU load rather than judging by filter tap count alone.
-- For a new release, first verify one display, then both displays; check Fit/Fill, all image sliders, hotkey, loss/recovery, Porsche -> BMW -> Porsche and a car without a profile. Confirm the original 7680 × 1440 driving view remains intact.
+- For a new release, first verify one display, then both displays; check Fit/Fill, all image sliders, hotkey, loss/recovery, Porsche -> BMW -> Porsche and a car without a profile. Confirm the original 7680 × 1440 driving view remains intact. For 1.0.1, also test choosing a new folder, copying existing car profiles, restarting the program, reopening/saving a manual profile and switching between two cars.
 
 ## License
 

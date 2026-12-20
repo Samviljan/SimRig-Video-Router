@@ -7,6 +7,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <d3dcompiler.h>
@@ -23,10 +24,12 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <utility>
 #include "geometry.h"
 #include "image_settings.h"
 #include "image_shader.h"
 #include "iracing_reader.h"
+#include "profile_paths.h"
 using Microsoft::WRL::ComPtr;
 using svr::Point; using svr::Quad; using svr::Homography;
 
@@ -184,7 +187,7 @@ public:
 static Capture capture;
 
 static HWND sourceCombo,fpsCombo,statusLabel,startBtn,selectBtn[2],targetCombo[2],flipBox[2],sceneLabel[2];
-static HWND refreshBtn,saveBtn,openBtn,autoCheck,carLabel,carStatus,bindCarBtn;
+static HWND refreshBtn,saveBtn,openBtn,autoCheck,carLabel,carStatus,bindCarBtn,folderEdit,folderBtn;
 static HWND imageBtn[2];
 static bool autoBusy=false;
 static bool autoCar=true;
@@ -214,7 +217,7 @@ static void fillCombos(){
     comboSet(fpsCombo,targetFps==30?0:targetFps==120?2:1);for(int i=0;i<2;i++)SendMessageW(flipBox[i],BM_SETCHECK,outputs[i].mirror?BST_CHECKED:BST_UNCHECKED,0);describeRegions();
 }
 static void closeOutput(Output& o){o.rtv.Reset();o.swap.Reset();if(o.hwnd){DestroyWindow(o.hwnd);o.hwnd=nullptr;}}
-static void updateControls(){for(HWND h:{sourceCombo,fpsCombo,refreshBtn,openBtn,saveBtn})EnableWindow(h,!running);if(bindCarBtn)EnableWindow(bindCarBtn,!running&&currentCar.has_value());for(int i=0;i<2;i++){EnableWindow(targetCombo[i],!running);EnableWindow(selectBtn[i],!running);EnableWindow(flipBox[i],!running);}SetWindowTextW(startBtn,running?L"Stop outputs":L"Start outputs");}
+static void updateControls(){for(HWND h:{sourceCombo,fpsCombo,refreshBtn,openBtn,saveBtn,folderBtn})EnableWindow(h,!running);if(bindCarBtn)EnableWindow(bindCarBtn,!running&&currentCar.has_value());for(int i=0;i<2;i++){EnableWindow(targetCombo[i],!running);EnableWindow(selectBtn[i],!running);EnableWindow(flipBox[i],!running);}SetWindowTextW(startBtn,running?L"Stop outputs":L"Start outputs");}
 static void stopOutputs(){running=false;if(capture.context){capture.context->ClearState();capture.context->Flush();}for(auto& o:outputs)closeOutput(o);capture=Capture{};updateControls();status(L"Stopped. Your game display settings are unchanged.");}
 static bool validateRouting(){
     if(sourceIndex<0||sourceIndex>=(int)monitors.size()){lastError=L"Choose the source display.";return false;}
@@ -293,7 +296,29 @@ static void beginSelect(int i){syncSettings();if(sourceIndex<0||sourceIndex>=(in
     if(!selector){sel=Selection{};alert(L"Selection editor could not open.");return;}EnableWindow(mainWindow,FALSE);ShowWindow(selector,SW_SHOW);SetForegroundWindow(selector);SetFocus(selector);selRefresh();
 }
 
-static std::wstring defaultProfile(){wchar_t path[MAX_PATH]{};if(SUCCEEDED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,nullptr,SHGFP_TYPE_CURRENT,path))){std::wstring dir=std::wstring(path)+L"\\SimRigVideoRouter";CreateDirectoryW(dir.c_str(),nullptr);return dir+L"\\default.ini";}return L"";}
+// The chosen location is stored independently of the profile folder, per Windows user.
+static std::filesystem::path profileRoot;
+static bool defaultWriteBlocked=false;
+static constexpr wchar_t profileKey[]=L"Software\\SimRigVideoRouter";
+static constexpr wchar_t profileValue[]=L"ProfileFolder";
+static std::filesystem::path legacyProfileRoot(){
+    wchar_t path[MAX_PATH]{};
+    if(FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,nullptr,SHGFP_TYPE_CURRENT,path)))return {};
+    return std::filesystem::path(path)/L"SimRigVideoRouter";
+}
+static void initializeProfileRoot(){
+    wchar_t path[32768]{};DWORD bytes=static_cast<DWORD>(sizeof(path));
+    auto rc=RegGetValueW(HKEY_CURRENT_USER,profileKey,profileValue,RRF_RT_REG_SZ,nullptr,path,&bytes);
+    if(rc==ERROR_SUCCESS&&path[0]){profileRoot=path;return;}
+    profileRoot=legacyProfileRoot();
+    if(!profileRoot.empty()){std::error_code ec;std::filesystem::create_directories(profileRoot,ec);}
+}
+static bool rememberProfileRoot(const std::filesystem::path& root){
+    const auto path=root.wstring();
+    return RegSetKeyValueW(HKEY_CURRENT_USER,profileKey,profileValue,REG_SZ,path.c_str(),static_cast<DWORD>((path.size()+1)*sizeof(wchar_t)))==ERROR_SUCCESS;
+}
+static std::wstring defaultProfile(){return svr::profiles::defaultFile(profileRoot).wstring();}
+static void showProfileRoot(){if(folderEdit)SetWindowTextW(folderEdit,profileRoot.wstring().c_str());}
 static bool setIni(const std::wstring& path,const wchar_t* section,const wchar_t* key,const std::wstring& value){return WritePrivateProfileStringW(section,key,value.c_str(),path.c_str())!=FALSE;}
 static std::wstring getIni(const std::wstring& path,const wchar_t* sec,const wchar_t* key,const wchar_t* def=L""){wchar_t b[1024]{};GetPrivateProfileStringW(sec,key,def,b,_countof(b),path.c_str());return b;}
 static std::wstring deviceName(int idx){return idx>=0&&idx<(int)monitors.size()?monitors[idx].name:L"";}
@@ -322,22 +347,115 @@ static bool loadProfile(const std::wstring& path){if(path.empty()||GetFileAttrib
 }
 static std::wstring widen(const std::string& str){if(str.empty())return L"";UINT cp=CP_UTF8;DWORD flags=MB_ERR_INVALID_CHARS;int n=MultiByteToWideChar(cp,flags,str.data(),(int)str.size(),nullptr,0);if(!n){cp=CP_ACP;flags=0;n=MultiByteToWideChar(cp,flags,str.data(),(int)str.size(),nullptr,0);}if(n<=0)return L"";std::wstring w(n,L' ');MultiByteToWideChar(cp,flags,str.data(),(int)str.size(),w.data(),n);return w;}
 static std::wstring carName(const svr::CarInfo& car){auto name=widen(car.name);return (name.empty()?L"Car":name)+L" (ID "+std::to_wstring(car.id)+L")";}
-static std::wstring carProfile(int id){auto p=defaultProfile();if(p.empty()||id<0)return L"";auto dir=p.substr(0,p.find_last_of(L'\\'))+L"\\cars";CreateDirectoryW(dir.c_str(),nullptr);return dir+L"\\iracing_"+std::to_wstring(id)+L".ini";}
+static std::wstring carProfile(int id){return svr::profiles::carFile(profileRoot,id).wstring();}
 static void carMessage(const std::wstring&s){if(carStatus)SetWindowTextW(carStatus,s.c_str());}
 static void pollCar(){if(autoBusy||selector||imageWindow)return;auto r=carReader.poll();if(r.state==svr::IracingReader::State::Retry)return;
     if(!r.car){currentCar.reset();handledCar=-1;SetWindowTextW(carLabel,r.state==svr::IracingReader::State::Offline?L"iRacing: waiting for a session":L"iRacing: no player car detected");EnableWindow(bindCarBtn,FALSE);carMessage(autoCar?L"Auto mode is waiting. The current output settings are kept.":L"Manual profile mode.");return;}
     currentCar=r.car;std::wstring label=L"Detected: "+carName(*currentCar);SetWindowTextW(carLabel,label.c_str());EnableWindow(bindCarBtn,!running);
     if(!autoCar){carMessage(L"Manual mode. The detected car can still be saved.");return;}
+    if(!svr::profiles::isDirectory(profileRoot)){handledCar=-1;carMessage(L"Profile folder unavailable. Choose or reconnect the folder.");return;}
     if(handledCar==currentCar->id)return;handledCar=currentCar->id;auto path=carProfile(currentCar->id);std::array<Look,2> looks{};
     if(!path.empty()&&GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES){if(readLook(path,looks)){applyLook(looks);carMessage(L"Car profile loaded automatically. Display routing is unchanged.");}else carMessage(L"Car profile invalid. Current settings retained.");}
-    else carMessage(L"No saved profile for this car. Configure the image and save for this car.");
+    else carMessage(L"No saved profile in the selected folder. Configure and save for this car.");
 }
-static void saveForCar(){if(!currentCar){alert(L"No iRacing player car has been detected. Join a session first.");return;}auto car=*currentCar;auto path=carProfile(car.id);if(path.empty()){alert(L"Could not resolve the car profile directory.");return;}autoBusy=true;std::wstring question=L"Save both current crop and image settings for "+carName(car)+L"?\nDisplay routing and FPS remain global. Existing car settings will be replaced.";int confirm=MessageBoxW(mainWindow,question.c_str(),L"Save for detected car",MB_YESNO|MB_ICONQUESTION);if(confirm!=IDYES){autoBusy=false;return;}
+static void saveForCar(){if(!currentCar){alert(L"No iRacing player car has been detected. Join a session first.");return;}auto car=*currentCar;auto path=carProfile(car.id);if(path.empty()||!svr::profiles::isDirectory(profileRoot)){alert(L"Profile folder unavailable. Choose or reconnect the folder first.");return;}std::error_code ec;std::filesystem::create_directory(svr::profiles::carsFolder(profileRoot),ec);if(ec||!svr::profiles::isDirectory(svr::profiles::carsFolder(profileRoot))){alert(L"Could not create the cars subfolder in the selected profile folder.");return;}autoBusy=true;std::wstring question=L"Save both current crop and image settings for "+carName(car)+L"?\n\n"+path+L"\n\nDisplay routing and FPS remain global. Existing car settings will be replaced.";int confirm=MessageBoxW(mainWindow,question.c_str(),L"Save for detected car",MB_YESNO|MB_ICONQUESTION);if(confirm!=IDYES){autoBusy=false;return;}
     auto check=carReader.poll();if(check.state!=svr::IracingReader::State::Online||!check.car||check.car->id!=car.id){autoBusy=false;alert(L"The detected car changed or disconnected. Nothing was saved. Try again.");pollCar();return;}
     syncSettings();auto tmp=path+L".tmp";DeleteFileW(tmp.c_str());bool ok=writeLook(tmp);ok&=setIni(tmp,L"Car",L"ID",std::to_wstring(car.id));ok&=setIni(tmp,L"Car",L"Name",widen(car.name));WritePrivateProfileStringW(nullptr,nullptr,nullptr,tmp.c_str());if(ok)ok=MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;if(!ok){DeleteFileW(tmp.c_str());autoBusy=false;alert(L"Car profile could not be saved.");return;}
     handledCar=car.id;autoBusy=false;carMessage(L"Saved for this car. The settings will be loaded automatically on return.");
 }
-static std::wstring profileDialog(bool save){wchar_t file[MAX_PATH]=L"";OPENFILENAMEW of{};of.lStructSize=sizeof(of);of.hwndOwner=mainWindow;of.lpstrFile=file;of.nMaxFile=MAX_PATH;of.lpstrFilter=L"SimRig profile (*.ini)\0*.ini\0All files\0*.*\0";of.lpstrDefExt=L"ini";of.Flags=OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);return (save?GetSaveFileNameW(&of):GetOpenFileNameW(&of))?std::wstring(file):L"";}
+// Modern shell dialogs deliberately set the selected folder, overriding the Windows
+// recent-folder history. The automatic folder never changes from a manual Save/Open.
+struct ScopedApartment {
+    HRESULT result=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
+    ~ScopedApartment(){if(SUCCEEDED(result))CoUninitialize();}
+};
+static std::wstring profileDialog(bool save,bool chooseFolder=false){
+    if(!chooseFolder&&!svr::profiles::isDirectory(profileRoot)){alert(L"Profile folder unavailable. Choose or reconnect the folder first.");return {};}
+    ScopedApartment apartment;
+    if(FAILED(apartment.result)){alert(L"Could not initialize the Windows file dialog.");return {};}
+    ComPtr<IFileDialog> dialog;
+    HRESULT hr=CoCreateInstance(save?CLSID_FileSaveDialog:CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(dialog.GetAddressOf()));
+    if(FAILED(hr)){alert(errorText(L"Could not open the Windows file dialog",hr));return {};}
+    FILEOPENDIALOGOPTIONS options{};
+    if(FAILED(dialog->GetOptions(&options)))return {};
+    options|=FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR;
+    if(chooseFolder)options|=FOS_PICKFOLDERS;
+    else if(save)options|=FOS_OVERWRITEPROMPT;
+    else options|=FOS_FILEMUSTEXIST;
+    if(FAILED(dialog->SetOptions(options)))return {};
+    if(chooseFolder)dialog->SetTitle(L"Choose profile folder");
+    else {
+        const COMDLG_FILTERSPEC types[]={{L"SimRig profile (*.ini)",L"*.ini"}};
+        if(FAILED(dialog->SetFileTypes(1,types))||FAILED(dialog->SetDefaultExtension(L"ini")))return {};
+        dialog->SetTitle(save?L"Save profile":L"Open profile");
+    }
+    if(svr::profiles::isDirectory(profileRoot)){
+        ComPtr<IShellItem> folder;
+        hr=SHCreateItemFromParsingName(profileRoot.c_str(),nullptr,IID_PPV_ARGS(folder.GetAddressOf()));
+        if(SUCCEEDED(hr))hr=dialog->SetFolder(folder.Get());
+        if(FAILED(hr)&&!chooseFolder){alert(errorText(L"Could not open the selected profile folder",hr));return {};}
+    }
+    hr=dialog->Show(mainWindow);
+    if(hr==HRESULT_FROM_WIN32(ERROR_CANCELLED))return {};
+    if(FAILED(hr)){alert(errorText(L"Windows file dialog failed",hr));return {};}
+    ComPtr<IShellItem> item;
+    if(FAILED(dialog->GetResult(item.GetAddressOf())))return {};
+    PWSTR name=nullptr;
+    if(FAILED(item->GetDisplayName(SIGDN_FILESYSPATH,&name)))return {};
+    std::wstring result(name);CoTaskMemFree(name);return result;
+}
+static void restoreAutoSetting(const std::wstring& path){
+    autoCar=!path.empty()&&GetPrivateProfileIntW(L"General",L"AutoCarProfiles",1,path.c_str())!=0;
+    SendMessageW(autoCheck,BM_SETCHECK,autoCar?BST_CHECKED:BST_UNCHECKED,0);
+}
+static bool writableFolder(const std::filesystem::path& folder){
+    // Windows INI APIs require ordinary absolute paths; reserve space for car filenames.
+    if(!folder.is_absolute()||folder.wstring().size()>MAX_PATH-40||!svr::profiles::isDirectory(folder))return false;
+    wchar_t probe[MAX_PATH]{};
+    if(!GetTempFileNameW(folder.c_str(),L"svr",0,probe))return false;
+    return DeleteFileW(probe)!=FALSE;
+}
+static void chooseProfileFolder(){
+    autoBusy=true;
+    const auto selected=profileDialog(false,true);
+    if(selected.empty()){autoBusy=false;return;}
+    std::filesystem::path next=selected;
+    const bool same=svr::profiles::sameDirectory(profileRoot,next);
+    if(same&&!defaultWriteBlocked){autoBusy=false;return;}
+    if(!writableFolder(next)){alert(L"Choose a writable profile folder with a shorter local path. No location was changed.");autoBusy=false;return;}
+    if(!same&&svr::profiles::isDirectory(profileRoot)){
+        const auto answer=MessageBoxW(mainWindow,
+            L"Copy saved INI profiles from the current folder to the selected folder?\n\n"
+            L"Yes: copy manual profiles, default.ini and car profiles without overwriting existing files. Originals are kept.\n"
+            L"No: use the selected folder as it is.\n\n"
+            L"If the selected folder contains default.ini, its settings will be loaded. Unsaved edits may be replaced.",
+            L"Change profile folder",MB_YESNOCANCEL|MB_ICONQUESTION);
+        if(answer==IDCANCEL){autoBusy=false;return;}
+        if(answer==IDYES){
+            const auto result=svr::profiles::copyProfiles(profileRoot,next);
+            if(result.failed){alert(L"Some profiles could not be copied. The selected location was not changed; original files were kept. Any successfully copied files remain in the destination.");autoBusy=false;return;}
+        }
+    }
+    const auto nextDefault=svr::profiles::defaultFile(next).wstring();
+    const DWORD attr=GetFileAttributesW(nextDefault.c_str());
+    const bool exists=attr!=INVALID_FILE_ATTRIBUTES;
+    if(!exists&&GetLastError()!=ERROR_FILE_NOT_FOUND){alert(L"Cannot inspect default.ini in the selected folder. No location was changed.");autoBusy=false;return;}
+    if(exists){
+        std::array<Look,2> check{};
+        if((attr&FILE_ATTRIBUTE_DIRECTORY)||!readLook(nextDefault,check)){
+            alert(L"The selected folder contains an invalid default.ini. It was not overwritten. Choose another folder or repair the file.");autoBusy=false;return;
+        }
+    }else if(!saveProfile(nextDefault)){
+        alert(L"Could not save default.ini in the selected folder. No location was changed.");autoBusy=false;return;
+    }
+    if(!rememberProfileRoot(next)){alert(L"Could not remember the profile folder in Windows. The location was not changed.");autoBusy=false;return;}
+    profileRoot=std::move(next);defaultWriteBlocked=false;showProfileRoot();
+    if(!loadProfile(nextDefault)){
+        defaultWriteBlocked=true;alert(L"Profile folder changed, but default.ini could not be read. It will not be overwritten on exit.");
+    }else restoreAutoSetting(nextDefault);
+    handledCar=-1;autoBusy=false;pollCar();
+    status(L"Profile folder updated. Save/Open and automatic car profiles now use this folder.");
+}
 static void refreshDisplays(){syncSettings();auto src=deviceName(sourceIndex),a=deviceName(outputs[0].display),b=deviceName(outputs[1].display);refreshMonitorList();sourceIndex=findMon(src);outputs[0].display=findMon(a);outputs[1].display=findMon(b);fillCombos();status(L"Displays refreshed. Verify source and destinations before starting.");}
 static void setDefaults(){sourceIndex=-1;long long maxArea=0;for(size_t i=0;i<monitors.size();i++){long long area=(long long)monWidth(monitors[i])*monHeight(monitors[i]);if(area>maxArea){maxArea=area;sourceIndex=(int)i;}}outputs[0].display=outputs[1].display=-1;outputs[0].q=svr::defaultQuad(.40,.02,.20,.12);outputs[1].q=svr::defaultQuad(.45,.55,.10,.12);}
 static int imageIndex=0;static svr::ImageSettings previousImage;static HWND filterCombo,aspectCombo,imageHelp,slider[4],valueLabel[4];
@@ -365,12 +483,12 @@ static LRESULT CALLBACK ImageProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){switch(ms
     case WM_DESTROY:imageWindow=nullptr;EnableWindow(mainWindow,TRUE);SetForegroundWindow(mainWindow);return 0;
     }return DefWindowProcW(w,msg,wp,lp);}
 static void openImage(int index){if(imageWindow||selector)return;imageIndex=index;previousImage=outputs[index].image;RECT plan{0,0,615,450};AdjustWindowRectEx(&plan,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,0,WS_EX_DLGMODALFRAME);RECT parent{};GetWindowRect(mainWindow,&parent);imageWindow=CreateWindowExW(WS_EX_DLGMODALFRAME,ImageClass,index==0?L"Image settings — Virtual mirror":L"Image settings — Rear camera",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,parent.left+26,parent.top+35,plan.right-plan.left,plan.bottom-plan.top,mainWindow,nullptr,inst,nullptr);if(!imageWindow){alert(L"Image settings could not be opened.");return;}EnableWindow(mainWindow,FALSE);ShowWindow(imageWindow,SW_SHOW);SetForegroundWindow(imageWindow);}
-static constexpr int ID_START=100,ID_REFRESH=101,ID_SAVE=102,ID_OPEN=103,ID_SOURCE=104,ID_FPS=105,ID_DELAY=106,ID_SELECT1=111,ID_SELECT2=112,ID_TARGET1=121,ID_TARGET2=122,ID_FLIP1=131,ID_FLIP2=132,ID_IMAGE1=141,ID_IMAGE2=142,ID_AUTO=151,ID_BIND=152;
+static constexpr int ID_START=100,ID_REFRESH=101,ID_SAVE=102,ID_OPEN=103,ID_SOURCE=104,ID_FPS=105,ID_DELAY=106,ID_FOLDER=107,ID_SELECT1=111,ID_SELECT2=112,ID_TARGET1=121,ID_TARGET2=122,ID_FLIP1=131,ID_FLIP2=132,ID_IMAGE1=141,ID_IMAGE2=142,ID_AUTO=151,ID_BIND=152;
 static HWND delayBox;static int pendingSelect=-1;
 static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{mainWindow=w;
-        ctl(L"STATIC",L"SimRig Video Router  |  v1.0",SS_LEFT,20,16,650,26);
+        ctl(L"STATIC",L"SimRig Video Router  |  v1.0.1",SS_LEFT,20,16,650,26);
         ctl(L"STATIC",L"One source display, two independent four-corner video outputs.",SS_LEFT,20,44,650,22);
         ctl(L"BUTTON",L"Capture source",BS_GROUPBOX,16,74,665,117);
         ctl(L"STATIC",L"Game display",SS_LEFT,30,99,110,23);
@@ -392,17 +510,26 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         autoCheck=ctl(L"BUTTON",L"Auto-select profile for detected car",BS_AUTOCHECKBOX|WS_TABSTOP,30,458,405,24,ID_AUTO);
         bindCarBtn=ctl(L"BUTTON",L"Save for this car",BS_PUSHBUTTON|WS_TABSTOP,510,453,154,31,ID_BIND);EnableWindow(bindCarBtn,FALSE);
         carLabel=ctl(L"STATIC",L"iRacing: waiting for a session",SS_LEFT,30,488,630,23);carStatus=ctl(L"STATIC",L"",SS_LEFT,30,514,630,33);
-        startBtn=ctl(L"BUTTON",L"Start outputs",BS_DEFPUSHBUTTON|WS_TABSTOP,20,566,175,38,ID_START);
-        saveBtn=ctl(L"BUTTON",L"Save profile...",BS_PUSHBUTTON|WS_TABSTOP,207,566,140,38,ID_SAVE);openBtn=ctl(L"BUTTON",L"Open profile...",BS_PUSHBUTTON|WS_TABSTOP,359,566,140,38,ID_OPEN);
-        statusLabel=ctl(L"STATIC",L"",SS_LEFT,20,615,660,50);
+        ctl(L"BUTTON",L"Profile folder",BS_GROUPBOX,16,560,665,65);
+        folderEdit=ctl(L"EDIT",L"",WS_BORDER|ES_READONLY|ES_AUTOHSCROLL|WS_TABSTOP,30,581,510,28);
+        folderBtn=ctl(L"BUTTON",L"Browse...",BS_PUSHBUTTON|WS_TABSTOP,547,579,118,31,ID_FOLDER);
+        startBtn=ctl(L"BUTTON",L"Start outputs",BS_DEFPUSHBUTTON|WS_TABSTOP,20,637,175,38,ID_START);
+        saveBtn=ctl(L"BUTTON",L"Save profile...",BS_PUSHBUTTON|WS_TABSTOP,207,637,140,38,ID_SAVE);openBtn=ctl(L"BUTTON",L"Open profile...",BS_PUSHBUTTON|WS_TABSTOP,359,637,140,38,ID_OPEN);
+        statusLabel=ctl(L"STATIC",L"",SS_LEFT,20,686,660,50);
         stopHotkey=RegisterHotKey(w,90,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F10)!=FALSE;
         refreshMonitorList();setDefaults();fillCombos();status(L"Choose the Surround source and separate destination monitors. Point selection uses a frozen preview.");
-        if(loadProfile(defaultProfile()))status(L"Last profile restored. Verify the displays and start outputs.");
-        autoCar=GetPrivateProfileIntW(L"General",L"AutoCarProfiles",1,defaultProfile().c_str())!=0;SendMessageW(autoCheck,BM_SETCHECK,autoCar?BST_CHECKED:BST_UNCHECKED,0);SetTimer(w,34,1000,nullptr);pollCar();
+        initializeProfileRoot();showProfileRoot();
+        if(!svr::profiles::isDirectory(profileRoot)){defaultWriteBlocked=true;status(L"Profile folder unavailable. Reconnect and reselect it, or choose another folder before saving.");}
+        else if(loadProfile(defaultProfile())){restoreAutoSetting(defaultProfile());status(L"Last profile restored from the selected folder.");}
+        else if(GetFileAttributesW(defaultProfile().c_str())!=INVALID_FILE_ATTRIBUTES){
+            defaultWriteBlocked=true;status(L"default.ini is invalid and will not be overwritten. Choose another folder or repair the file.");
+        }
+        SendMessageW(autoCheck,BM_SETCHECK,autoCar?BST_CHECKED:BST_UNCHECKED,0);SetTimer(w,34,1000,nullptr);pollCar();
         return 0;}
     case WM_COMMAND:{switch(LOWORD(wp)){
         case ID_START:if(running)stopOutputs();else startOutputs();return 0;
         case ID_REFRESH:if(!running)refreshDisplays();return 0;
+        case ID_FOLDER:if(!running&&pendingSelect<0)chooseProfileFolder();return 0;
         case ID_IMAGE1:case ID_IMAGE2:openImage(LOWORD(wp)==ID_IMAGE1?0:1);return 0;
         case ID_AUTO:autoCar=SendMessageW(autoCheck,BM_GETCHECK,0,0)==BST_CHECKED;handledCar=-1;pollCar();return 0;
         case ID_BIND:if(!running)saveForCar();return 0;
@@ -413,7 +540,7 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     case WM_HOTKEY:if(wp==90){if(running)stopOutputs();return 0;}break;
     case WM_TIMER:if(wp==34){if(pendingSelect<0)pollCar();return 0;}if(wp==33){KillTimer(w,33);int i=pendingSelect;pendingSelect=-1;if(!running&&i>=0&&!selector)beginSelect(i);return 0;}break;
     case WM_DISPLAYCHANGE:if(running){stopOutputs();status(L"Display configuration changed. Refresh displays and restart outputs.");}return 0;
-    case WM_CLOSE:if(selector)DestroyWindow(selector);if(imageWindow)closeImage(imageWindow,false);KillTimer(w,34);saveProfile(defaultProfile());if(running)stopOutputs();DestroyWindow(w);return 0;
+    case WM_CLOSE:if(selector)DestroyWindow(selector);if(imageWindow)closeImage(imageWindow,false);KillTimer(w,34);if(running)stopOutputs();if(defaultWriteBlocked)alert(L"Last settings were not saved because the selected default profile could not be restored. Existing files were kept.");else if(!svr::profiles::isDirectory(profileRoot)||!saveProfile(defaultProfile()))alert(L"Last settings could not be saved to the selected profile folder.");DestroyWindow(w);return 0;
     case WM_DESTROY:if(stopHotkey)UnregisterHotKey(w,90);PostQuitMessage(0);return 0;
     }
     return DefWindowProcW(w,msg,wp,lp);
@@ -424,12 +551,12 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){
     inst=h;INITCOMMONCONTROLSEX icc{sizeof(icc),ICC_BAR_CLASSES};InitCommonControlsEx(&icc);SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     uiFont=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
     if(!registerClass(MainClass,MainProc,(HBRUSH)(COLOR_BTNFACE+1))||!registerClass(SelectClass,SelectProc,(HBRUSH)(COLOR_WINDOW+1))||!registerClass(ViewClass,OutputProc,(HBRUSH)GetStockObject(BLACK_BRUSH))||!registerClass(ImageClass,ImageProc,(HBRUSH)(COLOR_BTNFACE+1)))return 1;
-    RECT wanted{0,0,698,674};AdjustWindowRectEx(&wanted,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,0,0);
+    RECT wanted{0,0,698,745};AdjustWindowRectEx(&wanted,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,0,0);
     HWND w=CreateWindowExW(0,MainClass,L"SimRig Video Router",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,wanted.right-wanted.left,wanted.bottom-wanted.top,nullptr,nullptr,h,nullptr);
     if(!w)return 1;
     // Keep controls away from the capture source when a spare monitor is available.
     int controlMon=-1; long long areaBest=0;
-    for(size_t i=0;i<monitors.size();i++)if((int)i!=sourceIndex&&(int)i!=outputs[0].display&&(int)i!=outputs[1].display&&monWidth(monitors[i])>=720&&monHeight(monitors[i])>=730){long long area=(long long)monWidth(monitors[i])*monHeight(monitors[i]);if(area>areaBest){areaBest=area;controlMon=(int)i;}}
+    for(size_t i=0;i<monitors.size();i++)if((int)i!=sourceIndex&&(int)i!=outputs[0].display&&(int)i!=outputs[1].display&&monWidth(monitors[i])>=720&&monHeight(monitors[i])>=800){long long area=(long long)monWidth(monitors[i])*monHeight(monitors[i]);if(area>areaBest){areaBest=area;controlMon=(int)i;}}
     if(controlMon>=0){auto r=monitors[controlMon].rect;SetWindowPos(w,nullptr,r.left+24,r.top+24,0,0,SWP_NOSIZE|SWP_NOZORDER);}
     ShowWindow(w,show);UpdateWindow(w);
     using Clock=std::chrono::steady_clock;auto next=Clock::now();bool wasRunning=false;MSG msg{};bool quit=false;

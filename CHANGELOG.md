@@ -1,5 +1,13 @@
 # SimRig Video Router — release history
 
+## 1.0.1 — 2026-12-20
+
+- Added a persistent, user-selectable profile folder shared by manual profile dialogs, automatic iRacing car profiles and last-used settings.
+- Both Open and Save dialogs explicitly start in the selected directory rather than Windows' recent Documents directory.
+- Optional non-destructive copy of existing manual/default/car INI files when changing folders; destination files are never replaced during migration.
+- Missing folders and invalid default profiles are reported rather than silently saving to another location.
+- Existing profile format, graphics pipeline and car detection are unchanged.
+
 ## 1.0.0 — 2026-12-20
 
 First stable-baseline release, based on the working v0.2 implementation and the maintainer's simulator validation.
@@ -9,7 +17,7 @@ First stable-baseline release, based on the working v0.2 implementation and the 
 - No changes to capture, GPU rendering, image processing, iRacing telemetry or profile data format.
 - Existing source/destination settings and car profiles are compatible; no migration is required.
 
-Confirmed on v0.2: operation of the application, iRacing car recognition, and correct automatic loading of car settings. The 1.0 source package still requires a local Windows build. Long-duration stability and OBS performance benchmarking are pending.
+Confirmed on v0.2: operation of the application, iRacing car recognition, and correct automatic loading of car settings. The 1.0.0 GitHub Actions Windows build and simulator test succeeded. Long-duration stability and OBS performance benchmarking are pending.
 
 ## 0.2 — 2026-12-19
 
