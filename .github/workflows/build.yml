@@ -46,12 +46,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Compile native engines and run lifecycle smoke tests
+        shell: pwsh
+        run: |
+          foreach ($arch in @('x64','x86')) {
+            & ./simhub/Build-Engine.cmd $arch
+            if ($LASTEXITCODE -ne 0) { throw "Native engine build/test failed ($arch)." }
+          }
       - name: Prepare official SimHub 9.13.13 SDK in temporary runner
         shell: pwsh
         run: ./simhub/Prepare-CI-SDK.ps1 -Destination "$env:RUNNER_TEMP\SimHubSDK"
       - name: Compile plugin and package only original plugin files
         shell: pwsh
-        run: ./simhub/Build-Plugin.ps1 -SimHubDir "$env:RUNNER_TEMP\SimHubSDK"
+        run: ./simhub/Build-Plugin.ps1 -SimHubDir "$env:RUNNER_TEMP\SimHubSDK" -SkipNativeBuild
       - uses: actions/upload-artifact@v4
         with:
           name: SimRigVideoRouter-SimHub-plugin-preview

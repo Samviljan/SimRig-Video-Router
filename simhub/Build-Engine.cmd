@@ -10,7 +10,7 @@ call "%VSROOT%\VC\Auxiliary\Build\vcvarsall.bat" %VCARCH%
 if errorlevel 1 exit /b 1
 set "OUT=simhub\bin\Engine\%ARCH%"
 if not exist "%OUT%" mkdir "%OUT%"
-cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DSVR_EMBEDDED /I"%WindowsSdkDir%Include\%WindowsSDKVersion%\cppwinrt" /MT /LD /Fo:"%OUT%\engine.obj" src\main.cpp /link /OUT:"%OUT%\SimRigVideoRouter.Engine.dll" d3d11.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib comdlg32.lib shell32.lib comctl32.lib ole32.lib uuid.lib advapi32.lib windowsapp.lib runtimeobject.lib
+cl.exe /nologo /std:c++20 /Zc:char8_t- /EHsc /O2 /W4 /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DSVR_EMBEDDED /I"%WindowsSdkDir%Include\%WindowsSDKVersion%\cppwinrt" /MT /LD /Fo:"%OUT%\engine.obj" src\main.cpp /link /OUT:"%OUT%\SimRigVideoRouter.Engine.dll" d3d11.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib comdlg32.lib shell32.lib comctl32.lib ole32.lib uuid.lib advapi32.lib windowsapp.lib runtimeobject.lib
 if errorlevel 1 exit /b 1
 cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /utf-8 /MT /Fo:"%OUT%\smoke.obj" /Fe:"%OUT%\EmbeddedSmoke.exe" tests\embedded_smoke.cpp /link user32.lib
 if errorlevel 1 exit /b 1

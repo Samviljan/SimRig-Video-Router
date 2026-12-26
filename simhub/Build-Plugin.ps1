@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Samviljan
 [CmdletBinding()]
-param([string]$SimHubDir = "${env:ProgramFiles(x86)}\SimHub")
+param([string]$SimHubDir = "${env:ProgramFiles(x86)}\SimHub", [switch]$SkipNativeBuild)
 $ErrorActionPreference = 'Stop'
 if (!(Test-Path -LiteralPath (Join-Path $SimHubDir 'SimHub.Plugins.dll'))) { throw "SimHub SDK not found in $SimHubDir. Pass -SimHubDir with your installed SimHub path." }
 $msbuild = Get-Command MSBuild.exe -ErrorAction SilentlyContinue
@@ -17,9 +17,11 @@ if ($LASTEXITCODE -ne 0) { throw "Plugin build failed ($LASTEXITCODE)." }
 $dll = Join-Path $PSScriptRoot 'bin\Release\SimRigVideoRouter.SimHub.dll'
 if (!(Test-Path $dll)) { throw 'Plugin output missing.' }
 # Compile both native architectures; SimHub chooses the one matching its process.
-foreach ($arch in @('x64','x86')) {
-    & (Join-Path $PSScriptRoot 'Build-Engine.cmd') $arch
-    if ($LASTEXITCODE -ne 0) { throw "Native engine build/test failed ($arch)." }
+if (!$SkipNativeBuild) {
+    foreach ($arch in @('x64','x86')) {
+        & (Join-Path $PSScriptRoot 'Build-Engine.cmd') $arch
+        if ($LASTEXITCODE -ne 0) { throw "Native engine build/test failed ($arch)." }
+    }
 }
 $dist = Join-Path (Split-Path $PSScriptRoot) 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
