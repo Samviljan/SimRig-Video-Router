@@ -23,7 +23,7 @@ foreach ($arch in @('x64','x86')) {
 }
 $dist = Join-Path (Split-Path $PSScriptRoot) 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
-$zip = Join-Path $dist 'SimRigVideoRouter_v1.2.0_SimHubPlugin_preview.zip'
+$zip = Join-Path $dist 'SimRigVideoRouter_v1.2.1_SimHubPlugin_preview.zip'
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('svr-integrated-' + [Guid]::NewGuid().ToString('N'))
 try {
     New-Item -ItemType Directory -Force $stage | Out-Null

@@ -36,7 +36,7 @@ if errorlevel 1 goto failed
 bin\ShaderTests.exe
 if errorlevel 1 goto failed
 echo.
-echo Build OK: SimRig Video Router 1.2.0 - bin\SimRigVideoRouter.exe
+echo Build OK: SimRig Video Router 1.2.1 - bin\SimRigVideoRouter.exe
 exit /b 0
 :missing
 echo Microsoft Visual C++ x64 compiler not found.

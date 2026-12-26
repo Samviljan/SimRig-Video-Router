@@ -55,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: SimRigVideoRouter-SimHub-plugin-preview
-          path: dist/SimRigVideoRouter_v1.2.0_SimHubPlugin_preview.zip
+          path: dist/SimRigVideoRouter_v1.2.1_SimHubPlugin_preview.zip
           if-no-files-found: error
   draft_release:
     needs: windows

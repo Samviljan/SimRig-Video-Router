@@ -1,4 +1,4 @@
-# SimRig Video Router — fully integrated SimHub plugin (1.2.0 preview)
+# SimRig Video Router — fully integrated SimHub plugin (1.2.1 preview)
 
 For SimHub **9.13.13**, using .NET Framework 4.8 and native DirectX 11.
 All display routing, point selection, image settings and profile management
@@ -21,7 +21,8 @@ native worker thread, not SimHub's UI or telemetry thread.
    plugins settings. Open **Video Router**.
 4. Choose the capture display, FPS, destinations and **Select 4 points**
    from the plugin. Use the delayed capture option if the SimHub window
-   covers the game. The existing crop editor is a temporary native dialog.
+   covers the game. The crop editor is an independent, temporary topmost window in the same SimHub process. It appears on the SimHub monitor and has a taskbar entry. If needed, use Show point editor or Alt+Tab; Cancel selection closes it.
+   If DXGI capture is already in use by SimHub effects, the engine attempts Windows Graphics Capture instead. Windows may show its capture indicator. If capture fails, the selection status shows the error; use borderless/windowed simulator mode. Capture fallback also applies to the live outputs.
 5. Expand **Image settings** per output, select scaling and aspect ratio,
    adjust the four image sliders and press **Apply image settings**.
    Changes can be applied while outputs run.

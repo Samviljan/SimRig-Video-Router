@@ -1,5 +1,11 @@
 # SimRig Video Router — release history
 
+## 1.2.1 integrated SimHub preview
+- Point editor opens as an independent topmost window on the SimHub display, with a taskbar entry and Show point editor / Cancel selection controls.
+- Native capture falls back to Windows Graphics Capture when DXGI capture is unavailable or no initial frame arrives. The system capture indicator is retained.
+- Selection diagnostics appear near both selection buttons; automatic start/stop no longer interferes with manual point selection.
+- Still requires real fullscreen/borderless and GPU testing.
+
 ## 1.2.0 integrated SimHub preview
 
 - Complete SimHub configuration page, without launching a Router EXE.

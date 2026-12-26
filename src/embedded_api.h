@@ -34,6 +34,7 @@ static void embeddedPublish(){
     for(auto&m:monitors)s+=cleanLine(m.name)+L"\t"+cleanLine(monName(m))+L"\n";
     std::lock_guard<std::mutex> l(embeddedMutex);embeddedSnapshot=std::move(s);
 }
+static void embeddedPreviewState(){embeddedPublish();}
 static std::vector<std::wstring> splitCommand(std::wstring_view command){
     std::vector<std::wstring> args;
     while(true){auto n=command.find(L'\t');args.emplace_back(command.substr(0,n));if(n==command.npos)break;command.remove_prefix(n+1);if(args.size()>20)return {};}
@@ -43,7 +44,7 @@ static std::optional<int> parsedInt(const std::wstring& s,int lo,int hi){
     try{size_t n=0;int x=std::stoi(s,&n);if(n==s.size()&&x>=lo&&x<=hi)return x;}catch(const std::exception&){}return {};
 }
 static void embeddedFeed(const std::wstring& text){
-    std::string packet(text.begin(),text.end());
+    std::string packet;packet.reserve(text.size());for(auto ch:text){if(ch>127)return;packet.push_back(static_cast<char>(ch));}
     if(packet.size()>svr::bridge::MaxPacket)return;
     COPYDATASTRUCT data{svr::bridge::MessageId,static_cast<DWORD>(packet.size()),packet.data()};
     handleBridge(&data); // private call, not a window IPC
@@ -56,9 +57,12 @@ static void embeddedHandle(const std::wstring& command){
     const auto a=splitCommand(command);if(a.empty())return;
     const auto& cmd=a[0];auto n=[&](size_t i,int lo,int hi)->std::optional<int>{return i<a.size()?parsedInt(a[i],lo,hi):std::nullopt;};
     if(cmd==L"STOP"){
-        KillTimer(mainWindow,33);pendingSelect=-1;if(selector)DestroyWindow(selector);if(running)stopOutputs();return;
+        bool selecting=selector||pendingSelect>=0;KillTimer(mainWindow,33);pendingSelect=-1;
+        if(selector)DestroyWindow(selector);if(running)stopOutputs();else if(selecting)status(L"Point selection cancelled.");return;
     }
-    if(bridgeBusy()){status(L"Finish the point selection before changing settings.");return;}
+    if(cmd==L"AUTO_STOP"){if(running)stopOutputs();return;}
+    if(cmd==L"SHOW_EDITOR"){if(selector)raiseSelector();return;}
+    if(bridgeBusy()){if(cmd!=L"AUTOSTART")status(L"Finish the point selection before changing settings.");return;}
     if(cmd==L"START"||cmd==L"AUTOSTART"||cmd==L"RELOAD"){embeddedFeed(command);return;}
     if(cmd==L"IMAGE"&&a.size()==8){
         auto i=n(1,0,1),f=n(2,0,2),aspect=n(3,0,2),b=n(4,50,150),c=n(5,50,150),g=n(6,50,200),sh=n(7,0,100);
@@ -72,7 +76,19 @@ static void embeddedHandle(const std::wstring& command){
     if(cmd==L"FPS"&&a.size()==2){if(auto x=n(1,0,2)){comboSet(fpsCombo,*x);syncSettings();}return;}
     if(cmd==L"FLIP"&&a.size()==3){auto i=n(1,0,1),x=n(2,0,1);if(i&&x){SendMessageW(flipBox[*i],BM_SETCHECK,*x?BST_CHECKED:BST_UNCHECKED,0);syncSettings();}return;}
     if(cmd==L"DELAY"&&a.size()==2){if(auto x=n(1,0,1))SendMessageW(delayBox,BM_SETCHECK,*x?BST_CHECKED:BST_UNCHECKED,0);return;}
-    if(cmd==L"SELECT"&&a.size()==2){if(auto i=n(1,0,1)){SendMessageW(mainWindow,WM_COMMAND,MAKEWPARAM(*i?ID_SELECT2:ID_SELECT1,BN_CLICKED),0);}return;}
+    if(cmd==L"SELECT"&&(a.size()==2||a.size()==3)){
+        if(auto i=n(1,0,1)){
+            previewHost=nullptr;
+            if(a.size()==3)try{
+                size_t used=0;auto value=std::stoull(a[2],&used);
+                if(used==a[2].size()&&value<=UINTPTR_MAX){
+                    auto hwnd=reinterpret_cast<HWND>(static_cast<uintptr_t>(value));DWORD pid=0;
+                    if(IsWindow(hwnd)&&GetWindowThreadProcessId(hwnd,&pid)&&pid==GetCurrentProcessId())previewHost=GetAncestor(hwnd,GA_ROOT);
+                }
+            }catch(...){}
+            SendMessageW(mainWindow,WM_COMMAND,MAKEWPARAM(*i?ID_SELECT2:ID_SELECT1,BN_CLICKED),0);
+        }return;
+    }
     if(cmd==L"FOLDER"&&a.size()==3){if(auto x=n(1,0,1)){if(!a[2].empty())chooseProfileFolder(a[2],*x);}return;}
     if(cmd==L"SAVE_CAR"&&a.size()==2){
         pollCar();
@@ -110,9 +126,12 @@ static DWORD WINAPI embeddedWorker(void*){
     // Standalone 1.0.x cannot participate in the in-process lock. Refuse to
     // start the integrated engine while a standalone controller is visible.
     int result=1;
+    // Initialize WinRT only on the dedicated native capture thread.
+    bool apartment=false;
+    try{winrt::init_apartment(winrt::apartment_type::single_threaded);apartment=true;}catch(...){}
     try{
         outputs={};capture=Capture{};currentCar.reset();autoSelection.reset();simhubData.clear();autoCar=true;
-        autoBusy=false;defaultWriteBlocked=false;pendingSelect=-1;profileRoot.clear();running=false;stopHotkey=false;redrawRequested=false;
+        autoBusy=false;defaultWriteBlocked=false;pendingSelect=-1;previewHost=nullptr;profileRoot.clear();running=false;stopHotkey=false;redrawRequested=false;
         if(!FindWindowW(L"SVR_Control",nullptr))result=runRouter(module,SW_HIDE);
         else result=2;
     }catch(...){result=1;}
@@ -126,6 +145,7 @@ static DWORD WINAPI embeddedWorker(void*){
     if(uiFont){DeleteObject(uiFont);uiFont=nullptr;}
     for(auto c:{MainClass,SelectClass,ViewClass,ImageClass})UnregisterClassW(c,module);
     {std::lock_guard<std::mutex> l(embeddedMutex);embeddedCommands.clear();embeddedTelemetry.clear();embeddedSnapshot=result==2?L"ERROR\nClose the standalone Router before using the integrated plugin.":result?L"ERROR\nNative engine initialization failed.":L"";}
+    if(apartment)winrt::uninit_apartment();
     embeddedThreadId.store(0);embeddedState.store(0);return 0;
 }
 extern "C" __declspec(dllexport) int __cdecl SVR_Initialize(){

@@ -30,6 +30,7 @@
 #include <atomic>
 #include <mutex>
 #include <deque>
+#include "wgc_capture.h"
 #endif
 #include "geometry.h"
 #include "image_settings.h"
@@ -54,6 +55,10 @@ static constexpr wchar_t ImageClass[]=L"SVR_ImageSettings";
 #endif
 static HINSTANCE inst;
 static HWND mainWindow=nullptr, selector=nullptr, imageWindow=nullptr;
+#ifdef SVR_EMBEDDED
+static HWND previewHost=nullptr;
+static void embeddedPreviewState();
+#endif
 static bool redrawRequested=false;
 static HFONT uiFont=nullptr;
 static std::wstring lastError;
@@ -100,6 +105,24 @@ public:
     ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11SamplerState> sampler; ComPtr<ID3D11Buffer> cb;
     DXGI_MODE_ROTATION rotation=DXGI_MODE_ROTATION_IDENTITY;
+#ifdef SVR_EMBEDDED
+    DXGI_MODE_ROTATION dxgiRotation=DXGI_MODE_ROTATION_IDENTITY;
+    HMONITOR captureMonitor=nullptr;
+    std::unique_ptr<svr::WgcCapture> wgc;
+    bool preferWgc=false;
+    const wchar_t* backendName()const{return wgc?L"Windows Graphics Capture":L"DXGI";}
+    bool makeWgc(){
+        dup.Reset();wgc.reset();hasFrame=false;texture.Reset();srv.Reset();
+        try{
+            auto next=std::make_unique<svr::WgcCapture>();
+            next->initialize(captureMonitor,device.Get());
+            wgc=std::move(next);rotation=DXGI_MODE_ROTATION_IDENTITY;preferWgc=true;return true;
+        }catch(const winrt::hresult_error& e){return fail(L"Windows Graphics Capture unavailable",e.code());}
+        catch(...){lastError=L"Windows Graphics Capture initialization failed.";return false;}
+    }
+#else
+    const wchar_t* backendName()const{return L"DXGI";}
+#endif
     unsigned width=0,height=0;
     bool hasFrame=false;
     struct Constants {float r0[4],r1[4],r2[4],flags[4],image0[4],image1[4],image2[4];};
@@ -121,12 +144,31 @@ public:
         hr=D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,device.GetAddressOf(),&feature,context.GetAddressOf());
         if(FAILED(hr))return fail(L"Could not create D3D11 device",hr);
         if(feature<D3D_FEATURE_LEVEL_11_0){lastError=L"Direct3D 11 hardware feature level is required.";return false;}
+#ifdef SVR_EMBEDDED
+        dxgiRotation=rotation;captureMonitor=m.handle;
+#endif
         if(!makeDup())return false;
         return makePipeline();
     }
     bool makeDup(){
+#ifdef SVR_EMBEDDED
+        wgc.reset();rotation=dxgiRotation;
+        if(preferWgc&&makeWgc())return true;
+#endif
         dup.Reset(); HRESULT hr=output->DuplicateOutput(device.Get(),dup.GetAddressOf());
-        if(FAILED(hr))return fail(L"Desktop duplication unavailable. Try borderless mode, close other capture tools, or restart after a display change",hr);
+        if(FAILED(hr)){
+            fail(L"Desktop duplication unavailable. Try borderless mode or close other capture tools",hr);
+#ifdef SVR_EMBEDDED
+            // DXGI permits only one duplication of a given output per process.
+            // SimHub's own capture-based effects may already own it.
+            if(hr!=E_ACCESSDENIED&&hr!=DXGI_ERROR_SESSION_DISCONNECTED){
+                const auto dxgiError=lastError;
+                if(makeWgc())return true;
+                lastError=dxgiError+L"; "+lastError;
+            }
+#endif
+            return false;
+        }
         return true;
     }
     bool makePipeline(){
@@ -145,7 +187,29 @@ public:
         return true;
     }
     enum class Frame{New,Unchanged,Lost,Error};
+    Frame copyFrame(ID3D11Texture2D* src){
+        D3D11_TEXTURE2D_DESC desc{}; src->GetDesc(&desc);
+        if(!texture||width!=desc.Width||height!=desc.Height){
+            texture.Reset();srv.Reset();hasFrame=false;width=desc.Width;height=desc.Height;
+            D3D11_TEXTURE2D_DESC td=desc;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;td.MiscFlags=0;td.CPUAccessFlags=0;td.Usage=D3D11_USAGE_DEFAULT;
+            HRESULT hr=device->CreateTexture2D(&td,nullptr,texture.GetAddressOf());if(FAILED(hr)){fail(L"Capture texture allocation failed",hr);return Frame::Error;}
+            hr=device->CreateShaderResourceView(texture.Get(),nullptr,srv.GetAddressOf());if(FAILED(hr)){fail(L"Capture texture view creation failed",hr);return Frame::Error;}
+        }
+        ID3D11ShaderResourceView* empty=nullptr;context->PSSetShaderResources(0,1,&empty);
+        context->CopyResource(texture.Get(),src);hasFrame=true;return Frame::New;
+    }
+
     Frame acquire(UINT timeout=0){
+#ifdef SVR_EMBEDDED
+        if(wgc){
+            try{
+                auto frame=wgc->next(timeout);if(!frame)return Frame::Unchanged;
+                auto src=svr::WgcCapture::texture(frame);
+                auto result=copyFrame(src.Get());frame.Close();return result;
+            }catch(const winrt::hresult_error& e){fail(L"Windows Graphics Capture frame failed",e.code());wgc.reset();hasFrame=false;return Frame::Lost;}
+            catch(...){lastError=L"Windows Graphics Capture frame failed.";wgc.reset();hasFrame=false;return Frame::Lost;}
+        }
+#endif
         if(!dup)return Frame::Lost;
         DXGI_OUTDUPL_FRAME_INFO fi{};ComPtr<IDXGIResource> res;
         HRESULT hr=dup->AcquireNextFrame(timeout,&fi,res.GetAddressOf());
@@ -155,18 +219,16 @@ public:
         // Release the duplication frame on every exit after acquiring it.
         struct FrameGuard {IDXGIOutputDuplication* d;~FrameGuard(){d->ReleaseFrame();}} guard{dup.Get()};
         ComPtr<ID3D11Texture2D> src; hr=res.As(&src);if(FAILED(hr)){fail(L"Capture surface unavailable",hr);return Frame::Error;}
-        D3D11_TEXTURE2D_DESC desc{}; src->GetDesc(&desc);
-        if(!texture||width!=desc.Width||height!=desc.Height){
-            texture.Reset();srv.Reset();hasFrame=false;width=desc.Width;height=desc.Height;
-            D3D11_TEXTURE2D_DESC td=desc;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;td.MiscFlags=0;td.CPUAccessFlags=0;td.Usage=D3D11_USAGE_DEFAULT;
-            hr=device->CreateTexture2D(&td,nullptr,texture.GetAddressOf());if(FAILED(hr)){fail(L"Capture texture allocation failed",hr);return Frame::Error;}
-            hr=device->CreateShaderResourceView(texture.Get(),nullptr,srv.GetAddressOf());if(FAILED(hr)){fail(L"Capture texture view creation failed",hr);return Frame::Error;}
-        }
-        ID3D11ShaderResourceView* empty=nullptr;context->PSSetShaderResources(0,1,&empty);
-        context->CopyResource(texture.Get(),src.Get());hasFrame=true;return Frame::New;
+        return copyFrame(src.Get());
     }
     bool snapshot(Snapshot& s){
-        if(!hasFrame){auto f=acquire(500);if(f==Frame::Error||!hasFrame){if(f!=Frame::Error)lastError=L"No capture frame received. Make sure the game/source display is visible and retry.";return false;}}
+        if(!hasFrame){
+            auto f=acquire(1500);
+#ifdef SVR_EMBEDDED
+            if(!hasFrame&&!wgc&&f!=Frame::Error&&makeWgc())f=acquire(1800);
+#endif
+            if(f==Frame::Error||!hasFrame){if(f!=Frame::Error)lastError=L"No capture frame received. Switch the simulator to borderless/windowed mode, check the source display and retry.";return false;}
+        }
         D3D11_TEXTURE2D_DESC td{};texture->GetDesc(&td);td.Usage=D3D11_USAGE_STAGING;td.BindFlags=0;td.MiscFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> staging; HRESULT hr=device->CreateTexture2D(&td,nullptr,staging.GetAddressOf());if(FAILED(hr))return fail(L"Preview allocation failed",hr);
         context->CopyResource(staging.Get(),texture.Get());D3D11_MAPPED_SUBRESOURCE map{}; hr=context->Map(staging.Get(),0,D3D11_MAP_READ,0,&map);if(FAILED(hr))return fail(L"Preview readback failed",hr);
@@ -259,21 +321,32 @@ static bool validateRouting(){
 static void startOutputs(bool interactive=true){syncSettings();auto report=[&](const std::wstring& e){status(e);if(interactive)alert(e);};if(!validateRouting()){report(lastError);return;}
     if(!capture.init(monitors[sourceIndex])){report(lastError);capture=Capture{};return;}
     for(auto& o:outputs)if(o.display>=0&&!capture.createOutput(o,monitors[o.display])){auto e=lastError;stopOutputs();report(e);return;}
-    running=true;updateControls();status(stopHotkey?L"Running. Ctrl+Alt+F10 stops all outputs. Return focus to the simulator.":L"Running. Hotkey unavailable; Alt+Tab to controller and click Stop outputs.");
+    running=true;updateControls();status(std::wstring(L"Running | ")+capture.backendName()+L" | "+(stopHotkey?L"Ctrl+Alt+F10 stops all outputs.":L"Hotkey unavailable; use Stop outputs."));
 }
-static ULONGLONG retryAt=0,lastStats=0;
+static ULONGLONG retryAt=0,lastStats=0,firstFrameAt=0;
 static bool captureWasLost=false;
 static unsigned long long frames=0;
 static void tick(){
     auto f=capture.acquire();
+#ifdef SVR_EMBEDDED
+    // A fullscreen transition can yield no initial DXGI frame even if the
+    // duplication opened successfully. Retry once with the alternative.
+    if(!capture.hasFrame&&!capture.wgc&&!capture.preferWgc&&f==Capture::Frame::Unchanged&&firstFrameAt&&GetTickCount64()-firstFrameAt>=3000){
+        if(capture.makeWgc()){firstFrameAt=GetTickCount64();status(L"Switching to Windows Graphics Capture...");}
+        else {auto e=lastError;stopOutputs();status(e);return;}
+    }
+    if(!capture.hasFrame&&capture.wgc&&f==Capture::Frame::Unchanged&&firstFrameAt&&GetTickCount64()-firstFrameAt>=4000){
+        stopOutputs();status(L"No capture frame received. Switch the simulator to borderless/windowed mode and retry.");return;
+    }
+#endif
     if(f==Capture::Frame::Lost){
         if(!captureWasLost){captureWasLost=true;float black[4]={0,0,0,1};for(auto&o:outputs)if(o.rtv&&o.swap){capture.context->ClearRenderTargetView(o.rtv.Get(),black);o.swap->Present(0,0);}}
         ULONGLONG now=GetTickCount64();if(now>=retryAt){retryAt=now+1000;status(L"Capture temporarily lost; reconnecting. If needed, stop and refresh displays.");capture.makeDup();}return;
     }
     if(f==Capture::Frame::Error){auto e=lastError;stopOutputs();status(e);return;}
-    if(f==Capture::Frame::New){captureWasLost=false;frames++;}
+    if(f==Capture::Frame::New){captureWasLost=false;firstFrameAt=0;frames++;}
     if(capture.hasFrame&&(f==Capture::Frame::New||redrawRequested)){redrawRequested=false;for(auto&o:outputs)if(!capture.render(o)){auto e=lastError;stopOutputs();status(e);return;}}
-    auto now=GetTickCount64();if(now-lastStats>=1000){std::wstring s=L"Running | source "+std::to_wstring(capture.width)+L" x "+std::to_wstring(capture.height)+L" | captured "+std::to_wstring(frames)+L" frames/s (approx.)";for(int i=0;i<2;i++)if(outputs[i].display>=0)s+=L" | out "+std::to_wstring(i+1)+L": "+std::to_wstring(outputs[i].dropped)+L" skipped";status(s);frames=0;lastStats=now;}
+    auto now=GetTickCount64();if(now-lastStats>=1000){std::wstring s=std::wstring(L"Running | ")+capture.backendName()+L" | source "+std::to_wstring(capture.width)+L" x "+std::to_wstring(capture.height)+L" | captured "+std::to_wstring(frames)+L" frames/s (approx.)";for(int i=0;i<2;i++)if(outputs[i].display>=0)s+=L" | out "+std::to_wstring(i+1)+L": "+std::to_wstring(outputs[i].dropped)+L" skipped";status(s);frames=0;lastStats=now;}
 }
 
 // Selection editor: frozen GPU preview, zoom about cursor, middle-button pan, four draggable points.
@@ -313,17 +386,55 @@ static LRESULT CALLBACK SelectProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     case WM_KEYDOWN:{if(wp==VK_ESCAPE){DestroyWindow(w);return 0;}if(wp==VK_RETURN){doSelectSave();return 0;}if(wp>='1'&&wp<='4'&&(int)(wp-'1')<sel.count){sel.active=(int)(wp-'1');selRefresh();return 0;}if(sel.count>0){auto &q=sel.q[sel.active];double d=GetKeyState(VK_SHIFT)<0?10.:1.;bool changed=true;switch(wp){case VK_LEFT:q.x-=d/sel.img.w;break;case VK_RIGHT:q.x+=d/sel.img.w;break;case VK_UP:q.y-=d/sel.img.h;break;case VK_DOWN:q.y+=d/sel.img.h;break;default:changed=false;}if(changed){q.x=std::clamp(q.x,0.,1.);q.y=std::clamp(q.y,0.,1.);selRefresh();return 0;}}break;}
     case WM_COMMAND:switch(LOWORD(wp)){case 201:sel.count=0;sel.active=0;selRefresh();SetFocus(w);return 0;case 202:sel.zoom=1;sel.panX=sel.panY=0;selRefresh();SetFocus(w);return 0;case 204:DestroyWindow(w);return 0;case 205:doSelectSave();return 0;}break;
     case WM_CLOSE:DestroyWindow(w);return 0;
-    case WM_DESTROY:selector=nullptr;sel=Selection{};EnableWindow(mainWindow,TRUE);if(IsWindowVisible(mainWindow))SetForegroundWindow(mainWindow);return 0;
+    case WM_DESTROY:selector=nullptr;sel=Selection{};EnableWindow(mainWindow,TRUE);if(IsWindowVisible(mainWindow))SetForegroundWindow(mainWindow);status(L"Point selection closed.");return 0;
     }
     return DefWindowProcW(w,msg,wp,lp);
 }
-static void beginSelect(int i){syncSettings();if(sourceIndex<0||sourceIndex>=(int)monitors.size()){alert(L"Choose a source monitor first.");return;}
-    // Capture once with the game visible, before opening the selection editor.
-    Capture temp;if(!temp.init(monitors[sourceIndex])){alert(lastError);return;}Snapshot s;if(!temp.snapshot(s)){alert(lastError);return;}
-    temp=Capture{};sel=Selection{};sel.img=std::move(s);sel.index=i;sel.q=outputs[i].q;sel.count=4;
-    HMONITOR h=MonitorFromWindow(IsWindowVisible(mainWindow)?mainWindow:GetForegroundWindow(),MONITOR_DEFAULTTONEAREST);MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(h,&mi);int width=std::min<int>(1450,mi.rcWork.right-mi.rcWork.left-30),height=std::min<int>(820,mi.rcWork.bottom-mi.rcWork.top-30);width=std::max(660,width);height=std::max(310,height);
-    selector=CreateWindowExW(WS_EX_DLGMODALFRAME,SelectClass,i==0?L"Mirror – select four corners":L"Rear camera – select four corners",WS_OVERLAPPEDWINDOW|WS_VISIBLE,mi.rcWork.left+15,mi.rcWork.top+15,width,height,mainWindow,nullptr,inst,nullptr);
-    if(!selector){sel=Selection{};alert(L"Selection editor could not open.");return;}EnableWindow(mainWindow,FALSE);ShowWindow(selector,SW_SHOW);SetForegroundWindow(selector);SetFocus(selector);selRefresh();
+static void raiseSelector(){
+    if(!selector||!IsWindow(selector))return;
+    if(IsIconic(selector))ShowWindow(selector,SW_RESTORE);
+    else ShowWindow(selector,SW_SHOW);
+#ifdef SVR_EMBEDDED
+    SetWindowPos(selector,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+#endif
+    SetForegroundWindow(selector);SetFocus(selector);UpdateWindow(selector);
+}
+static void beginSelect(int i){
+    if(selector){raiseSelector();return;}
+    syncSettings();
+    if(sourceIndex<0||sourceIndex>=(int)monitors.size()){alert(L"Point selection failed: choose a source monitor first.");return;}
+    const bool previousBusy=autoBusy;autoBusy=true;
+    struct RestoreBusy{bool previous;~RestoreBusy(){autoBusy=previous;}} restore{previousBusy};
+    status(L"Point selection: capturing a frozen preview...");
+#ifdef SVR_EMBEDDED
+    embeddedPreviewState();
+#endif
+    try{
+        Capture temp;Snapshot snap;
+        if(!temp.init(monitors[sourceIndex])||!temp.snapshot(snap)){auto e=lastError;alert(L"Point selection failed: "+e);return;}
+        std::wstring backend=temp.backendName();
+        temp=Capture{};sel=Selection{};sel.img=std::move(snap);sel.index=i;sel.q=outputs[i].q;sel.count=4;
+        HWND placementWindow=mainWindow;
+        DWORD exStyle=WS_EX_DLGMODALFRAME;HWND owner=mainWindow;
+#ifdef SVR_EMBEDDED
+        // The native controller is intentionally hidden. Its owned windows
+        // can be hidden or hard to find. Give the preview its own taskbar
+        // entry and use the SimHub window only for choosing the monitor.
+        DWORD hostPid=0;GetWindowThreadProcessId(previewHost,&hostPid);
+        if(IsWindow(previewHost)&&hostPid==GetCurrentProcessId())placementWindow=previewHost;
+        exStyle|=WS_EX_APPWINDOW|WS_EX_TOPMOST;owner=nullptr;
+#endif
+        HMONITOR h=MonitorFromWindow(placementWindow,MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{sizeof(mi)};
+        if(!GetMonitorInfoW(h,&mi)){sel=Selection{};alert(L"Point selection failed: preview monitor is no longer available. Refresh displays.");return;}
+        int width=std::max(660,std::min<int>(1450,mi.rcWork.right-mi.rcWork.left-30));
+        int height=std::max(310,std::min<int>(820,mi.rcWork.bottom-mi.rcWork.top-30));
+        selector=CreateWindowExW(exStyle,SelectClass,i==0?L"Mirror – select four corners":L"Rear camera – select four corners",WS_OVERLAPPEDWINDOW,mi.rcWork.left+15,mi.rcWork.top+15,width,height,owner,nullptr,inst,nullptr);
+        if(!selector){const DWORD err=GetLastError();sel=Selection{};alert(L"Point selection failed: editor window could not open (Windows error "+std::to_wstring(err)+L").");return;}
+        EnableWindow(mainWindow,FALSE);raiseSelector();selRefresh();
+        status(L"Point selection: editor open ("+backend+L"). If needed, use Show point editor or Alt+Tab.");
+    }catch(const std::exception&){sel=Selection{};alert(L"Point selection failed: preview could not be prepared.");}
+    catch(...){sel=Selection{};alert(L"Point selection failed: unexpected capture error.");}
 }
 
 // The chosen location is stored independently of the profile folder, per Windows user.
@@ -688,7 +799,7 @@ static void toggleBridge(){
 static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{mainWindow=w;
-        ctl(L"STATIC",L"SimRig Video Router  |  v1.2.0 preview",SS_LEFT,20,16,650,26);
+        ctl(L"STATIC",L"SimRig Video Router  |  v1.2.1 preview",SS_LEFT,20,16,650,26);
         ctl(L"STATIC",L"One source display, two independent four-corner video outputs.",SS_LEFT,20,44,650,22);
         ctl(L"BUTTON",L"Capture source",BS_GROUPBOX,16,74,665,117);
         ctl(L"STATIC",L"Game display",SS_LEFT,30,99,110,23);
@@ -736,7 +847,7 @@ static LRESULT CALLBACK MainProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         case ID_IMAGE1:case ID_IMAGE2:openImage(LOWORD(wp)==ID_IMAGE1?0:1);return 0;
         case ID_AUTO:autoCar=SendMessageW(autoCheck,BM_GETCHECK,0,0)==BST_CHECKED;autoSelection.reset();pollCar();return 0;
         case ID_BIND:if(!running)saveForCar();return 0;
-        case ID_SELECT1:case ID_SELECT2:if(!running){int i=LOWORD(wp)==ID_SELECT1?0:1;if(SendMessageW(delayBox,BM_GETCHECK,0,0)==BST_CHECKED){pendingSelect=i;status(L"Capturing in 3 seconds. Return focus to the simulator now.");SetTimer(w,33,3000,nullptr);}else beginSelect(i);}return 0;
+        case ID_SELECT1:case ID_SELECT2:if(!running){int i=LOWORD(wp)==ID_SELECT1?0:1;if(SendMessageW(delayBox,BM_GETCHECK,0,0)==BST_CHECKED){pendingSelect=i;status(L"Point selection: capturing in 3 seconds. Return focus to the simulator now.");if(!SetTimer(w,33,3000,nullptr)){pendingSelect=-1;alert(L"Point selection failed: capture timer could not start.");}}else beginSelect(i);}return 0;
         case ID_OPEN:if(!running){autoBusy=true;auto p=profileDialog(false);if(!p.empty()){if(loadProfile(p)){status(L"Profile loaded. Verify source and destination displays.");offerManualLink(p,true);}else alert(L"Profile could not be opened.");}autoBusy=false;}return 0;
         case ID_SAVE:{if(!running){autoBusy=true;auto p=profileDialog(true);if(!p.empty()){if(saveProfile(p)){status(L"Profile saved.");offerManualLink(p,false);}else alert(L"Profile could not be saved.");}autoBusy=false;}return 0;}
         }break;}
@@ -803,7 +914,7 @@ static int runRouter(HINSTANCE h,int show){
             INFINITE,
 #endif
             QS_ALLINPUT,MWMO_INPUTAVAILABLE);continue;}
-        auto now=Clock::now();if(!wasRunning){lastStats=GetTickCount64();retryAt=0;frames=0;captureWasLost=false;next=now;wasRunning=true;}
+        auto now=Clock::now();if(!wasRunning){lastStats=GetTickCount64();firstFrameAt=lastStats;retryAt=0;frames=0;captureWasLost=false;next=now;wasRunning=true;}
         if(now>=next){tick();auto period=std::chrono::microseconds(1000000/targetFps);next+=period;if(next<=Clock::now())next=Clock::now()+period;}
         if(!running)continue;
         auto rem=std::chrono::duration_cast<std::chrono::microseconds>(next-Clock::now()).count();if(rem<=0)continue;

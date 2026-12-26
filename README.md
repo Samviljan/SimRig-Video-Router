@@ -1,4 +1,4 @@
-# SimRig Video Router v1.2.0 preview — Windows 11 / x64
+# SimRig Video Router v1.2.1 preview — Windows 11 / x64
 
 A small native Windows application for routing two independent, perspective-corrected regions of a simulator display to separate physical screens. Supports an extended Windows desktop, including NVIDIA Surround triple-display configurations and independent physical mirror or rear-camera screens. No OBS, recording, encoder, network connection or simulator code injection is required.
 

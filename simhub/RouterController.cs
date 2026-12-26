@@ -82,10 +82,10 @@ namespace SimRigVideoRouter.SimHub
                     string cmd;bool manual=false;
                     while(queue.TryDequeue(out cmd))
                     {
-                        if(cmd=="START"||cmd=="STOP"){autoConsumed=true;manual=true;pendingStop=false;}
+                        if(cmd=="START"||cmd=="STOP"||cmd.StartsWith("SELECT\t",StringComparison.Ordinal)){autoConsumed=true;manual=true;pendingStop=false;}
                         if(!engine.Send(cmd))state="Engine busy; retry the operation.";
                     }
-                    if(pendingStop){if(engine.Send("STOP"))pendingStop=false;return;}
+                    if(pendingStop){if(engine.Send("AUTO_STOP"))pendingStop=false;return;}
                     if(!manual&&online&&options.AutoStart&&!autoConsumed)
                     {
                         if(s.Running){autoConsumed=true;return;}

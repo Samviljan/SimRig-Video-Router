@@ -6,6 +6,8 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using System.Windows.Interop;
+using System.Globalization;
 using Microsoft.Win32;
 using Forms=System.Windows.Forms;
 
@@ -27,7 +29,7 @@ namespace SimRigVideoRouter.SimHub
         {
             this.plugin=plugin;
             var root=new StackPanel{Margin=new Thickness(22),MaxWidth=980};
-            root.Children.Add(new TextBlock{Text="SimRig Video Router",FontSize=24,Margin=new Thickness(0,0,0,10)});
+            root.Children.Add(new TextBlock{Text="SimRig Video Router · 1.2.1 Preview",FontSize=24,Margin=new Thickness(0,0,0,10)});
             status=Text(plugin.Status);status.FontSize=16;root.Children.Add(status);
             var actions=new WrapPanel();
             start=Button(actions,"Start outputs",()=>Send("START"));stop=Button(actions,"Stop outputs",()=>Send("STOP"));
@@ -86,6 +88,13 @@ namespace SimRigVideoRouter.SimHub
             if(dialog.ShowDialog()==true)Send((save?"SAVE_AS":"OPEN")+"\t"+dialog.FileName);
         }
         private void Send(string command){holdUntil=DateTime.UtcNow.AddMilliseconds(850);plugin.Queue(command);}
+        private void SelectPoints(int output)
+        {
+            var host=PresentationSource.FromVisual(this) as HwndSource;
+            IntPtr hwnd=host==null?IntPtr.Zero:host.Handle;
+            ulong handle=IntPtr.Size==4?unchecked((uint)hwnd.ToInt32()):unchecked((ulong)hwnd.ToInt64());
+            Send("SELECT\t"+output+"\t"+handle.ToString(CultureInfo.InvariantCulture));
+        }
         private void Update()
         {
             var s=plugin.Current;updating=true;
@@ -98,7 +107,7 @@ namespace SimRigVideoRouter.SimHub
                 chooseFolder.IsEnabled=open.IsEnabled=saveAs.IsEnabled=saveDefault.IsEnabled=editable;
                 saveCar.IsEnabled=editable&&!String.IsNullOrEmpty(s.CarKey);
                 autoCar.IsEnabled=imageEditable;reload.IsEnabled=imageEditable;
-                foreach(var o in outputs)o.Enable(editable,imageEditable);
+                foreach(var o in outputs)o.Enable(editable,imageEditable,ready&&s.Busy,plugin.Status);
                 if(!ready)return;
                 detected.Text=s.Car;carStatus.Text=s.CarStatus;folder.Text=s.Folder;
                 if(DateTime.UtcNow<holdUntil)return;
@@ -137,10 +146,10 @@ namespace SimRigVideoRouter.SimHub
             private readonly int index;
             private readonly ComboBox display,filter,aspect;
             private readonly CheckBox flip;
-            private readonly Button select,apply,reset;
+            private readonly Button select,showEditor,cancelSelection,apply,reset;
             private readonly Slider[] sliders=new Slider[4];
             private readonly TextBlock[] values=new TextBlock[4];
-            private readonly TextBlock region,help;
+            private readonly TextBlock region,help,selectionStatus;
             private bool dirty;
             private DateTime applyUntil=DateTime.MinValue;
             internal OutputPanel(RouterSettingsPanel owner,Panel root,int index,string title)
@@ -151,7 +160,10 @@ namespace SimRigVideoRouter.SimHub
                 flip=new CheckBox{Content="Flip image horizontally",Margin=new Thickness(0,3,0,3)};
                 flip.Checked+=(s,e)=>{if(!owner.updating)owner.Send("FLIP\t"+index+"\t1");};flip.Unchecked+=(s,e)=>{if(!owner.updating)owner.Send("FLIP\t"+index+"\t0");};section.Children.Add(flip);
                 region=Text("");section.Children.Add(region);
-                var buttons=new WrapPanel();select=Button(buttons,"Select 4 points",()=>owner.Send("SELECT\t"+index));section.Children.Add(buttons);
+                var buttons=new WrapPanel();select=Button(buttons,"Select 4 points",()=>{selectionStatus.Text="Requesting frozen preview...";selectionStatus.Visibility=Visibility.Visible;owner.SelectPoints(index);});
+                showEditor=Button(buttons,"Show point editor",()=>owner.Send("SHOW_EDITOR"));
+                cancelSelection=Button(buttons,"Cancel selection",()=>owner.Send("STOP"));section.Children.Add(buttons);
+                selectionStatus=Text("");selectionStatus.Visibility=Visibility.Collapsed;section.Children.Add(selectionStatus);
                 var p=new StackPanel{Margin=new Thickness(0,8,0,8)};
                 var expander=new Expander{Header="Image settings",IsExpanded=false,Content=p,Margin=new Thickness(0,6,0,0)};section.Children.Add(expander);
                 filter=Combo(p,"Scaling method","Bilinear — smooth, very low GPU load","Bicubic — sharper, medium GPU load","Lanczos3 — detail, higher GPU load");
@@ -189,9 +201,14 @@ namespace SimRigVideoRouter.SimHub
             }
             internal void SetDisplays(EngineState s)
             {display.ItemsSource=new[]{new DisplayItem("","Disabled")}.Concat(s.Displays).ToList();}
-            internal void Enable(bool routing,bool image)
+            internal void Enable(bool routing,bool image,bool busy,string message)
             {
                 display.IsEnabled=flip.IsEnabled=select.IsEnabled=routing;
+                showEditor.Visibility=cancelSelection.Visibility=busy?Visibility.Visible:Visibility.Collapsed;
+                showEditor.IsEnabled=message!=null&&message.StartsWith("Point selection: editor open",StringComparison.Ordinal);
+                cancelSelection.IsEnabled=busy;
+                bool notice=!String.IsNullOrEmpty(message)&&(message.StartsWith("Point selection",StringComparison.Ordinal)||message.StartsWith("Four points saved",StringComparison.Ordinal));
+                selectionStatus.Text=notice?message:"";selectionStatus.Visibility=notice?Visibility.Visible:Visibility.Collapsed;
                 filter.IsEnabled=aspect.IsEnabled=apply.IsEnabled=reset.IsEnabled=image;
                 foreach(var slider in sliders)slider.IsEnabled=image;
             }
